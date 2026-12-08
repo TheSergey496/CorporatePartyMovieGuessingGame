@@ -1,0 +1,1162 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   ДЖАНГО ОСВОБОЖДЁННЫЙ — киновечер в стиле вестерн.
+   Vanilla JS, без зависимостей и сети. Все настройки — ниже, в CONFIG.
+   ═══════════════════════════════════════════════════════════════════════ */
+'use strict';
+
+/* ═══════════════════════ 1. КОНФИГУРАЦИЯ ═══════════════════════
+   Меняйте значения здесь — остальной код трогать не нужно.      */
+
+const CONFIG = {
+
+    /* — Игровой процесс — */
+    game: {
+        title: 'Джанго освобождённый',        // название игры (шапка, заголовок, вкладка)
+        brandLatin: 'Django Unchained',       // декоративная латинская строка под названием
+        subtitle: 'Угадай фильм по кадру — стань легендой салуна!', // подзаголовок на старте
+        ornament: '✦ салун «Кинокольт» представляет ✦',            // строка над названием
+        rounds: 8,                            // раундов в партии по умолчанию
+        roundsMin: 1, roundsMax: 20,          // границы степпера раундов на старте
+        countdown: 3,                         // секунд отсчёта перед показом кадров
+        countdownMin: 1, countdownMax: 10,    // границы степпера отсчёта
+        playerOptions: [2, 3, 4, 5, 6],       // варианты числа игроков (кнопки строятся отсюда)
+        defaultPlayers: 4,                    // предвыбранный вариант
+        pointsPerWin: 1,                      // очков за победу в раунде
+        allowNoWinner: true,                  // кнопка/клавиша «Никто не угадал»
+        countdownWord: 'КАДРЫ!',              // слово в конце отсчёта
+        readyWord: 'Приготовиться…',          // подпись под цифрами отсчёта
+        goWord: 'Называйте фильм!',           // подпись в момент показа кадров
+        words: {                              // русские склонения: [1, 2–4, 5+]
+            player: ['стрелок', 'стрелка', 'стрелков'],
+            round:  ['раунд', 'раунда', 'раундов'],
+            point:  ['очко', 'очка', 'очков'],
+            frame:  ['кадр', 'кадра', 'кадров'],
+        },
+        rules: [                              // список «Правила салуна» на старте
+            'Выберите папку с кадрами — имя файла и есть ответ.',
+            'После отсчёта каждый стрелок получает свой кадр. Названия скрыты.',
+            'Кто первым выкрикнул фильм — тот и молодец: ведущий открывает ответы пробелом.',
+            'Ведущий кликает карточку победителя — тому достаётся очко.',
+            'Больше всех очков к финалу — тот легенда Дикого Запада.',
+        ],
+        securityNote: 'Браузер не может сам читать папки на диске — это защита ваших файлов. Нажмите кнопку и укажите папку assets: игра подхватит все подходящие картинки автоматически.',
+        filenameNote: 'Имя файла = ответ: django-unchained.jpg → «django unchained». Дефисы и подчёркивания заменяются пробелами (отключается в настройках).',
+        noWinnerLine: 'Раунд ушёл в закат без победителя…',
+        victoryLines: [                       // случайная победная реплика в финале
+            'Быстрее своей тени! Салун аплодирует стоя.',
+            'За такого героя сам Джанго снял бы шляпу.',
+            'Меткий глаз, твёрдая рука — рождается легенда!',
+            'Гробовщик остался без работы: победа чистая!',
+        ],
+        tieLine: 'Ничья! Несколько стволов делят одну славу — салун гуляет за всех.',
+        zeroLine: 'Никто не разжился очками… Перекати-поле прокатилось по салуну. Реванш?',
+        errors: {
+            noImages: 'В выбранной папке нет поддерживаемых картинок (JPG, PNG, WebP, GIF).',
+            allFailed: 'Не удалось прочитать ни одного кадра. Проверьте файлы.',
+            someFailed: 'Часть кадров не читается и будет пропущена: {n}',
+            allDead: 'Все кадры перестали читаться. Игра возвращает вас в меню.',
+            fewImages: 'Кадров меньше, чем стрелков, — в раунде возможны повторы.',
+        },
+        hints: {
+            earlyClick: 'Сначала откройте ответы — клавиша Пробел.',
+            alreadyRevealed: 'Ответы уже открыты — выберите победителя кликом или клавишами 1–6.',
+        },
+    },
+
+    /* — Файлы и названия — */
+    files: {
+        extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'], // поддерживаемые расширения
+        prettify: true,          // заменять «-» и «_» пробелами в ответах
+        capitalize: false,       // делать первую букву ответа заглавной
+        thumbLimit: 8,           // сколько миниатюр показывать на старте
+        loadTimeoutMs: 15000,    // таймаут чтения одного файла
+    },
+
+    /* — Горячие клавиши (e.code — работает в любой раскладке) — */
+    shortcuts: {
+        reveal:   { codes: ['Space'],                 label: 'Пробел' },
+        next:     { codes: ['Enter', 'NumpadEnter'],  label: 'Enter' },
+        noWinner: { codes: ['Digit0', 'Numpad0'],     label: '0' },
+        winners:  { prefixes: ['Digit', 'Numpad'],    label: '1–6' }, // номера игроков
+        mute:     { codes: ['KeyM'],                  label: 'M' },
+        exit:     { codes: ['Escape'],                label: 'Esc' },
+    },
+
+    /* — Генератор погонял: шаблоны + банки слов (все слова согласованы) — */
+    names: {
+        templates: [
+            '{adjM} {nounM}',                       // Бешеный Кактус
+            '{title} {adjM} {nounM}',               // Доктор Кровавый Самовар
+            '{title} {adjFGen} {nounFGen}',         // Барон Дырявой Кобуры
+            '{epithet} {adjPlGen} {nounPlGen}',     // Гроза Пыльных Дорог
+            '{title} {nounM}',                      // Профессор Тушканчик
+            '{nounM} по прозвищу {adjM}',           // Гриф по прозвищу Бешеный
+        ],
+        words: {
+            adjM: ['Бешеный','Кривой','Сонный','Пыльный','Ржавый','Грозный','Беспощадный','Хмурый','Шальной','Дерзкий','Лихой','Тихий','Косой','Хромой','Везучий','Голодный','Весёлый','Мрачный','Усатый','Беззубый','Одноглазый','Кровавый','Лютый','Медный'],
+            nounM: ['Кактус','Ковбой','Бизон','Гробовщик','Бандит','Койот','Мустанг','Стервятник','Самовар','Тушканчик','Сапог','Суслик','Хорёк','Гриф','Мясник','Золотоискатель','Дилижанс','Револьвер','Шериф','Пророк'],
+            title: ['Шериф','Доктор','Барон','Капитан','Профессор','Судья','Проповедник','Генерал','Мистер','Отец','Граф','Казначей'],
+            adjFGen: ['Дырявой','Пыльной','Ржавой','Кровавой','Сонной','Кривой','Шальной','Гремучей','Забытой','Последней','Хромой','Везучей','Медной','Голодной'],
+            nounFGen: ['Кобуры','Подковы','Сковородки','Подтяжки','Шпоры','Телеги','Бочки','Лопаты','Гармошки','Катушки','Лампы','Тропы','Змеи','Пули'],
+            epithet: ['Гроза','Ужас','Кошмар','Легенда','Погибель','Кумир','Пожар','Наказание'],
+            adjPlGen: ['Пыльных','Диких','Ржавых','Кровавых','Сонных','Забытых','Гремучих','Шальных','Медных','Голодных','Кривых','Последних'],
+            nounPlGen: ['Дорог','Прерий','Салунов','Кактусов','Каньонов','Дилижансов','Бизонов','Ковбоев','Самоваров','Гробов','Подков','Закатов','Перестрелок','Миражей'],
+        },
+        suffixes: ['Младший', 'Старший', 'Третий', 'Четвёртый', 'Пятый', 'Шестой'], // если все комбинации заняты
+        maxAttempts: 60,          // попыток подобрать уникальное погоняло
+    },
+
+    /* — Тема: цвета и шрифты (становятся CSS-переменными) — */
+    theme: {
+        colors: {
+            wood900: '#140b06', wood800: '#1f1209', wood700: '#2b1a0e',
+            wood600: '#3a2414', wood500: '#4a2f1a',
+            parchment: '#ead9b0', parchmentDeep: '#d8c28e', ink: '#2a1c10',
+            cream: '#f6ecd4',
+            brass: '#c9973b', brassBright: '#f0c05a', brassDim: '#8a6a2f',
+            blood: '#a3212b', bloodBright: '#e04338',
+            cactus: '#6f9b3f', steel: '#5b87a6', amber: '#e0a32e',
+            danger: '#d64541', smoke: '#9b8a72', night: '#0c0703',
+        },
+        fonts: {
+            // Вестерн-набор с офлайн-запасом: Georgia гарантированно есть везде и знает кириллицу
+            display: '"Playbill","Rockwell","Clarendon","Bookman Old Style","Copperplate",Georgia,"Times New Roman",serif',
+            body: 'Georgia,"Palatino Linotype","Book Antiqua","Times New Roman",serif',
+            mono: '"Courier New",Courier,monospace',
+        },
+    },
+
+    /* — Анимации и эффекты — */
+    animation: {
+        screenMs: 450,        // вход экрана
+        dealMs: 420,          // «раздача» карточек игроков
+        revealMs: 650,        // разворот ленты с ответом
+        winnerMs: 900,        // пульс победителя
+        flashMs: 450,         // вспышка при показе кадров
+        cdPulseMs: 900,       // пульс цифры отсчёта
+        cdWordMs: 550,        // пауза на слове «КАДРЫ!» перед показом
+        revealStaggerMs: 80,  // каскад лент с ответами
+        dustCount: 60,        // пылинок в воздухе
+        confettiWin: 70,      // конфетти за победу в раунде
+        confettiFinal: 170,   // конфетти в финале
+    },
+
+    /* — Раскладка — */
+    layout: {
+        hudHeight: 60,          // высота верхней панели, px
+        actionHeight: 88,       // мин. высота панели ведущего, px
+        gap: 14,                // зазор между карточками, px
+        pagePad: 18,            // поля страницы, px
+        radius: 12,             // скругление карточек, px
+        maxColumns: 4,          // максимум карточек в ряду
+        minPanelWidth: 230,     // желаемая мин. ширина карточки, px
+        minPanelHeight: 210,    // желаемая мин. высота карточки, px
+        targetPanelAspect: 1.0, // идеальное отношение ширины карточки к высоте
+    },
+
+    /* — Звук (синтезируется WebAudio, файлов нет) — */
+    sound: {
+        enabled: true,   // звук включён по умолчанию; кнопка «Звук» сверху глушит всё
+        volume: 0.45,    // общая громкость 0…1
+    },
+};
+
+/* ═══════════════════════ 2. УТИЛИТЫ ═══════════════════════ */
+
+const $ = (id) => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const randInt = (n) => Math.floor(Math.random() * n);
+const pick = (arr) => arr[randInt(arr.length)];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = randInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+}
+function plural(n, forms) {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return forms[2];
+    if (b > 1 && b < 5) return forms[1];
+    if (b === 1) return forms[0];
+    return forms[2];
+}
+const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ═══════════════════════ 3. ТЕМА → CSS-ПЕРЕМЕННЫЕ ═══════════════════════ */
+
+function applyTheme() {
+    const c = CONFIG.theme.colors, f = CONFIG.theme.fonts,
+        a = CONFIG.animation, l = CONFIG.layout, s = document.documentElement.style;
+    const map = {
+        '--wood-900': c.wood900, '--wood-800': c.wood800, '--wood-700': c.wood700,
+        '--wood-600': c.wood600, '--wood-500': c.wood500,
+        '--parchment': c.parchment, '--parchment-deep': c.parchmentDeep, '--ink': c.ink,
+        '--cream': c.cream, '--brass': c.brass, '--brass-bright': c.brassBright, '--brass-dim': c.brassDim,
+        '--blood': c.blood, '--blood-bright': c.bloodBright, '--cactus': c.cactus,
+        '--steel': c.steel, '--amber': c.amber, '--danger': c.danger, '--smoke': c.smoke, '--night': c.night,
+        '--font-display': f.display, '--font-body': f.body, '--font-mono': f.mono,
+        '--dur-screen': a.screenMs + 'ms', '--dur-deal': a.dealMs + 'ms',
+        '--dur-reveal': a.revealMs + 'ms', '--dur-winner': a.winnerMs + 'ms',
+        '--dur-flash': a.flashMs + 'ms', '--dur-cdpulse': a.cdPulseMs + 'ms',
+        '--hud-h': l.hudHeight + 'px', '--action-h': l.actionHeight + 'px',
+        '--gap': l.gap + 'px', '--pad': l.pagePad + 'px', '--radius': l.radius + 'px',
+    };
+    for (const [k, v] of Object.entries(map)) s.setProperty(k, v);
+}
+
+/* ═══════════════════════ 4. СОСТОЯНИЕ ═══════════════════════ */
+
+const state = {
+    phase: 'menu',            // menu | players | countdown | guessing | revealed | resolved | finished
+    settings: {
+        rounds: CONFIG.game.rounds,
+        countdown: CONFIG.game.countdown,
+        prettify: CONFIG.files.prettify,
+    },
+    images: [],               // {file, base, url, dead}
+    bag: [],                  // «мешок» перемешанных кадров без повторов
+    lastDrawn: null,
+    playerCount: CONFIG.game.defaultPlayers,
+    rosterNames: [],
+    players: [],              // {index, name, score, el, img, frame, answer, mask, scoreEl, scoreVal, stamp, item}
+    round: 0, totalRounds: CONFIG.game.rounds,
+    roundWinner: null,
+    timers: [],
+    layoutSig: '',
+    selectionToken: 0,
+};
+
+function schedule(fn, ms) { const id = setTimeout(fn, ms); state.timers.push(id); return id; }
+function clearTimers() { state.timers.forEach(clearTimeout); state.timers = []; }
+
+/* ═══════════════════════ 5. ЗВУК (WebAudio-синтез) ═══════════════════════ */
+
+const Sound = {
+    ctx: null, master: null, noiseBuf: null,
+    muted: !CONFIG.sound.enabled,
+    supported: ('AudioContext' in window) || ('webkitAudioContext' in window),
+
+    ensure() {
+        if (!this.supported) return false;
+        if (!this.ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            this.ctx = new AC();
+            this.master = this.ctx.createGain();
+            this.master.gain.value = this.muted ? 0 : CONFIG.sound.volume;
+            this.master.connect(this.ctx.destination);
+            const len = this.ctx.sampleRate;
+            this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+            const d = this.noiseBuf.getChannelData(0);
+            for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        }
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return true;
+    },
+    setMuted(m) {
+        this.muted = m;
+        if (this.master) this.master.gain.setTargetAtTime(m ? 0 : CONFIG.sound.volume, this.ctx.currentTime, 0.02);
+        updateSoundButton();
+    },
+    tone(o) {
+        const c = this.ctx, t0 = c.currentTime + (o.at || 0), d = o.d || 0.2;
+        const osc = c.createOscillator(), g = c.createGain();
+        osc.type = o.type || 'sine';
+        osc.frequency.setValueAtTime(o.f, t0);
+        if (o.slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, o.f + o.slide), t0 + d);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(o.v || 0.3, t0 + (o.a || 0.008));
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+        osc.connect(g); g.connect(this.master);
+        osc.start(t0); osc.stop(t0 + d + 0.05);
+    },
+    noise(o) {
+        const c = this.ctx, t0 = c.currentTime + (o.at || 0), d = o.d || 0.2;
+        const src = c.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
+        const fl = c.createBiquadFilter(); fl.type = o.type || 'lowpass'; fl.frequency.value = o.f || 1000; fl.Q.value = o.q || 0.8;
+        const g = c.createGain();
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(o.v || 0.3, t0 + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
+        src.connect(fl); fl.connect(g); g.connect(this.master);
+        src.start(t0); src.stop(t0 + d + 0.05);
+    },
+    play(name) {
+        if (this.muted || !this.ensure()) return;
+        switch (name) {
+            case 'tick':   this.tone({ f: 880, type: 'square', d: 0.06, v: 0.14 }); this.noise({ type: 'highpass', f: 2200, d: 0.04, v: 0.1 }); break;
+            case 'go':     this.noise({ f: 900, d: 0.35, v: 0.8 }); this.noise({ type: 'highpass', f: 3000, d: 0.08, v: 0.45 }); this.tone({ f: 130, d: 0.28, v: 0.5, slide: -70 }); break;
+            case 'reveal': this.noise({ type: 'highpass', f: 2600, d: 0.12, v: 0.5 }); this.tone({ f: 220, type: 'triangle', d: 0.3, v: 0.3, slide: -90 }); break;
+            case 'win':    [660, 880, 1320].forEach((f, i) => this.tone({ f, at: i * 0.09, d: 0.3, v: 0.28 })); this.noise({ type: 'highpass', f: 6000, d: 0.22, v: 0.12, at: 0.1 }); break;
+            case 'nope':   this.tone({ f: 190, type: 'triangle', d: 0.25, v: 0.3 }); this.tone({ f: 130, type: 'triangle', at: 0.22, d: 0.4, v: 0.3, slide: -35 }); break;
+            case 'next':   this.noise({ f: 600, d: 0.06, v: 0.3 }); this.noise({ f: 500, d: 0.06, v: 0.26, at: 0.12 }); break;
+            case 'click':  this.tone({ f: 520, type: 'square', d: 0.05, v: 0.1 }); break;
+            case 'victory': {
+                const mel = [[392, 0], [523, 0.13], [659, 0.26], [784, 0.39], [659, 0.62], [784, 0.75], [1046, 0.95]];
+                mel.forEach(([f, at]) => { this.tone({ f, type: 'triangle', at, d: 0.24, v: 0.3 }); this.tone({ f: f / 2, type: 'square', at, d: 0.22, v: 0.07 }); });
+                this.noise({ type: 'highpass', f: 4000, d: 0.12, v: 0.18, at: 0.39 });
+                this.noise({ type: 'highpass', f: 4000, d: 0.2, v: 0.2, at: 0.95 });
+                break;
+            }
+        }
+    },
+};
+
+function updateSoundButton() {
+    const btn = $('btn-sound');
+    btn.classList.toggle('muted', Sound.muted);
+    btn.setAttribute('aria-pressed', String(!Sound.muted));
+    $('sound-label').textContent = Sound.muted ? 'Звук: выкл' : 'Звук: вкл';
+    btn.title = Sound.muted ? 'Включить звук (M)' : 'Выключить звук (M)';
+}
+function toggleSound() {
+    Sound.setMuted(!Sound.muted);
+    if (!Sound.muted) Sound.play('click');
+    toast(Sound.muted ? 'Звук выключен' : 'Звук включён', 'info');
+}
+
+/* ═══════════════════════ 6. ПЫЛЬ И КОНФЕТТИ (canvas) ═══════════════════════ */
+
+const FX = {
+    dust: null, conf: null, dctx: null, cctx: null,
+    w: 0, h: 0, motes: [], sparks: [], raf: 0, last: 0, running: false,
+
+    init() {
+        this.dust = $('fx-dust'); this.conf = $('fx-confetti');
+        this.dctx = this.dust.getContext('2d'); this.cctx = this.conf.getContext('2d');
+        this.resize();
+        for (let i = 0; i < CONFIG.animation.dustCount; i++) {
+            this.motes.push({ x: rand(0, this.w), y: rand(0, this.h), r: rand(0.6, 2.2), vx: rand(3, 11), vy: rand(-4, 2), ph: rand(0, 6.28), a: rand(0.12, 0.4) });
+        }
+        this.start();
+        document.addEventListener('visibilitychange', () => { document.hidden ? this.stop() : this.start(); });
+    },
+    resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        this.w = window.innerWidth; this.h = window.innerHeight;
+        [this.dust, this.conf].forEach((cv) => { cv.width = this.w * dpr; cv.height = this.h * dpr; });
+        this.dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        this.cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    },
+    start() { if (this.running) return; this.running = true; this.last = performance.now(); this.raf = requestAnimationFrame((t) => this.loop(t)); },
+    stop() { this.running = false; cancelAnimationFrame(this.raf); },
+    loop(ts) {
+        if (!this.running) return;
+        const dt = Math.min(0.05, (ts - this.last) / 1000); this.last = ts;
+        const d = this.dctx;
+        d.clearRect(0, 0, this.w, this.h);
+        for (const m of this.motes) {
+            if (!REDUCED) {
+                m.x += m.vx * dt; m.y += (m.vy + Math.sin(ts / 1400 + m.ph) * 3) * dt;
+                if (m.x > this.w + 4) m.x = -4; if (m.y < -4) m.y = this.h + 4; if (m.y > this.h + 4) m.y = -4;
+            }
+            const tw = 0.6 + 0.4 * Math.sin(ts / 900 + m.ph);
+            d.globalAlpha = m.a * tw;
+            d.fillStyle = '#f0c05a';
+            d.beginPath(); d.arc(m.x, m.y, m.r, 0, 6.283); d.fill();
+        }
+        d.globalAlpha = 1;
+        const c = this.cctx;
+        c.clearRect(0, 0, this.w, this.h);
+        if (this.sparks.length) {
+            const keep = [];
+            for (const p of this.sparks) {
+                p.vy += 620 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt; p.life -= p.decay * dt;
+                if (p.life <= 0 || p.y > this.h + 30) continue;
+                keep.push(p);
+                c.save(); c.translate(p.x, p.y); c.rotate(p.rot); c.globalAlpha = clamp(p.life, 0, 1); c.fillStyle = p.color;
+                if (p.shape === 'star') {
+                    c.beginPath();
+                    for (let i = 0; i < 10; i++) { const r = i % 2 ? p.size * 0.45 : p.size, an = (Math.PI / 5) * i - Math.PI / 2; c[i ? 'lineTo' : 'moveTo'](Math.cos(an) * r, Math.sin(an) * r); }
+                    c.closePath(); c.fill();
+                } else c.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.66);
+                c.restore();
+            }
+            this.sparks = keep;
+        }
+        this.raf = requestAnimationFrame((t) => this.loop(t));
+    },
+    burst(x, y, count, power) {
+        if (REDUCED) return;
+        const c = CONFIG.theme.colors;
+        const colors = [c.brassBright, c.bloodBright, c.cream, c.cactus, c.steel];
+        for (let i = 0; i < count; i++) {
+            this.sparks.push({
+                x, y, vx: rand(-1, 1) * power, vy: rand(-1.6, -0.2) * power,
+                rot: rand(0, 6.28), vr: rand(-7, 7), life: 1, decay: rand(0.7, 1.3),
+                size: rand(4, 9), color: pick(colors), shape: Math.random() < 0.4 ? 'star' : 'rect',
+            });
+        }
+        if (this.sparks.length > 700) this.sparks.splice(0, this.sparks.length - 700);
+    },
+};
+
+/* ═══════════════════════ 7. ТОСТЫ ═══════════════════════ */
+
+const toastThrottle = {};
+function toast(text, type = 'info') {
+    const zone = $('toast-zone');
+    while (zone.children.length >= 3) zone.firstChild.remove();
+    const el = document.createElement('div');
+    el.className = 'toast ' + type;
+    el.textContent = text;
+    zone.appendChild(el);
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, 3600);
+}
+function toastOnce(key, text, type) {
+    const now = Date.now();
+    if (toastThrottle[key] && now - toastThrottle[key] < 2500) return;
+    toastThrottle[key] = now; toast(text, type);
+}
+function clearToasts() { $('toast-zone').innerHTML = ''; }
+
+/* ═══════════════════════ 8. ГЕНЕРАТОР ПОГОНЯЛ ═══════════════════════ */
+
+function buildName() {
+    const N = CONFIG.names;
+    return pick(N.templates).replace(/\{(\w+)\}/g, (_, tok) => {
+        const bank = N.words[tok.replace(/\d+$/, '')];
+        return pick(bank);
+    });
+}
+function uniqueName(used) {
+    const N = CONFIG.names;
+    let name = '', tries = 0;
+    do { name = buildName(); tries++; } while (used.has(name) && tries < N.maxAttempts);
+    if (used.has(name)) {
+        const base = name; let s = 0;
+        do { name = base + ' ' + N.suffixes[s % N.suffixes.length]; s++; } while (used.has(name));
+    }
+    used.add(name);
+    return name;
+}
+function generateNames(count) {
+    const used = new Set(), out = [];
+    for (let i = 0; i < count; i++) out.push(uniqueName(used));
+    return out;
+}
+
+/* ═══════════════════════ 9. КОЛЛЕКЦИЯ КАДРОВ ═══════════════════════ */
+
+const supportsDir = 'webkitdirectory' in document.createElement('input');
+
+function extOf(name) { const i = name.lastIndexOf('.'); return i < 0 ? '' : name.slice(i + 1).toLowerCase(); }
+function formatTitle(item) {
+    let t = item.base;
+    if (state.settings.prettify) t = t.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (CONFIG.files.capitalize && t) t = t[0].toUpperCase() + t.slice(1);
+    return t;
+}
+function aliveImages() { return state.images.filter((it) => !it.dead); }
+
+function setAssetsStatus(text, cls) {
+    const el = $('assets-status');
+    el.textContent = text;
+    el.className = 'assets-status' + (cls ? ' ' + cls : '');
+}
+
+function loadItem(item) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        const timer = setTimeout(() => { img.src = ''; resolve(false); }, CONFIG.files.loadTimeoutMs);
+        img.onload = () => { clearTimeout(timer); resolve(true); };
+        img.onerror = () => { clearTimeout(timer); resolve(false); };
+        img.src = item.url;
+    });
+}
+
+async function handleFiles(fileList) {
+    const token = ++state.selectionToken;
+    const files = Array.from(fileList).filter((f) => f.name && !f.name.startsWith('.') && CONFIG.files.extensions.includes(extOf(f.name)));
+    if (!files.length) {
+        setAssetsStatus(CONFIG.game.errors.noImages, 'error');
+        toast(CONFIG.game.errors.noImages, 'error');
+        return;
+    }
+    files.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }));
+    setAssetsStatus('Читаем кадры… (' + files.length + ')', 'loading');
+    Sound.play('click');
+
+    const items = files.map((f) => ({
+        file: f,
+        base: f.name.slice(0, f.name.lastIndexOf('.')),
+        url: URL.createObjectURL(f),
+        dead: false,
+    }));
+    const results = await Promise.all(items.map(loadItem));
+    if (token !== state.selectionToken) { items.forEach((it) => URL.revokeObjectURL(it.url)); return; }
+
+    state.images.forEach((it) => URL.revokeObjectURL(it.url)); // освобождаем прошлую коллекцию
+    items.forEach((it, i) => { it.dead = !results[i]; });
+    state.images = items;
+    state.bag = []; state.lastDrawn = null;
+
+    const alive = aliveImages(), failed = items.length - alive.length;
+    if (!alive.length) {
+        setAssetsStatus(CONFIG.game.errors.allFailed, 'error');
+        toast(CONFIG.game.errors.allFailed, 'error');
+    } else {
+        const w = CONFIG.game.words.frame;
+        let msg = 'Загружено: ' + alive.length + ' ' + plural(alive.length, w);
+        if (failed) msg += ' · пропущено: ' + failed;
+        if (alive.length < Math.min(...CONFIG.game.playerOptions)) msg += ' · кадров мало, возможны повторы';
+        setAssetsStatus(msg, failed ? 'warn' : 'ok');
+        toast('Кадры на столе: ' + alive.length + ' ' + plural(alive.length, w), 'success');
+        if (failed) toast(CONFIG.game.errors.someFailed.replace('{n}', failed), 'warn');
+    }
+    renderThumbs();
+    refreshStartUI();
+}
+
+function renderThumbs() {
+    const strip = $('thumb-strip');
+    strip.innerHTML = '';
+    const alive = aliveImages();
+    if (!alive.length) { strip.hidden = true; return; }
+    strip.hidden = false;
+    alive.slice(0, CONFIG.files.thumbLimit).forEach((it, i) => {
+        const img = document.createElement('img');
+        img.src = it.url; img.alt = ''; img.style.animationDelay = (i * 50) + 'ms';
+        strip.appendChild(img);
+    });
+    if (alive.length > CONFIG.files.thumbLimit) {
+        const more = document.createElement('span');
+        more.className = 'thumb-more';
+        more.textContent = '+' + (alive.length - CONFIG.files.thumbLimit);
+        strip.appendChild(more);
+    }
+}
+
+/* «Мешок» без повторов: уникальные кадры в раунде, без повторов между
+   раундами, пока коллекция не исчерпана; затем — новая перетасовка. */
+function drawImages(n) {
+    const pool = aliveImages(), picks = [];
+    const refill = () => {
+        let candidates = pool.filter((it) => !picks.includes(it));
+        if (!candidates.length) candidates = pool.slice();
+        state.bag = shuffle(candidates);
+        if (pool.length > 1 && state.bag[state.bag.length - 1] === state.lastDrawn) {
+            const j = randInt(state.bag.length - 1);
+            const end = state.bag.length - 1;
+            [state.bag[end], state.bag[j]] = [state.bag[j], state.bag[end]];
+        }
+    };
+    while (picks.length < n) {
+        while (state.bag.length && state.bag[state.bag.length - 1].dead) state.bag.pop();
+        if (!state.bag.length) refill();
+        const it = state.bag.pop();
+        picks.push(it); state.lastDrawn = it;
+    }
+    return picks;
+}
+
+/* ═══════════════════════ 10. УМНАЯ РАСКЛАДКА ═══════════════════════ */
+
+function computeRows(n, w, h) {
+    const L = CONFIG.layout;
+    let best = null;
+    for (let r = 1; r <= n; r++) {
+        const base = Math.floor(n / r), extra = n % r;
+        const rows = [];
+        for (let i = 0; i < r; i++) rows.push(base + (i < extra ? 1 : 0));
+        const cols = Math.max(...rows);
+        if (cols > L.maxColumns) continue;
+        const pw = (w - L.gap * (cols - 1)) / cols;
+        const ph = (h - L.gap * (r - 1)) / r;
+        let score = Math.abs(Math.log((pw / ph) / L.targetPanelAspect)) + r * 0.01;
+        if (pw < L.minPanelWidth) score += 2;
+        if (ph < L.minPanelHeight) score += 2;
+        if (!best || score < best.score) best = { rows, score, pw, ph };
+    }
+    if (!best) best = { rows: Array(n).fill(1), pw: w, ph: (h - L.gap * (n - 1)) / n };
+    return best;
+}
+
+function applyLayout() {
+    const grid = $('players-grid');
+    if (document.body.dataset.screen !== 'game' || !state.players.length) return;
+    const w = grid.clientWidth, h = grid.clientHeight;
+    if (w < 10 || h < 10) return;
+    const res = computeRows(state.players.length, w, h);
+    grid.dataset.density = res.pw < 270 ? 'tiny' : res.pw < 340 ? 'compact' : 'roomy';
+    const sig = res.rows.join('-');
+    if (sig === state.layoutSig) return;
+    state.layoutSig = sig;
+    grid.innerHTML = '';
+    let i = 0;
+    res.rows.forEach((cnt) => {
+        const row = document.createElement('div');
+        row.className = 'player-row';
+        for (let k = 0; k < cnt; k++) row.appendChild(state.players[i++].el);
+        grid.appendChild(row);
+    });
+}
+
+/* ═══════════════════════ 11. КАРТОЧКИ ИГРОКОВ ═══════════════════════ */
+
+function svgUse(id) {
+    return '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
+}
+
+function buildPanels() {
+    const grid = $('players-grid');
+    grid.innerHTML = ''; grid.classList.remove('live');
+    state.layoutSig = '';
+    state.players.forEach((p) => {
+        const el = document.createElement('article');
+        el.className = 'panel';
+        el.innerHTML =
+            '<header class="panel-head">' +
+            '<span class="panel-key">' + (p.index + 1) + '</span>' +
+            '<div class="panel-name-wrap"><span class="panel-wanted">разыскивается</span>' +
+            '<h3 class="panel-name"></h3></div>' +
+            '<span class="panel-score">' + svgUse('i-star') + '<b>0</b></span>' +
+            '</header>' +
+            '<div class="answer-slot"><span class="answer-mask">· · · ? · · ·</span>' +
+            '<div class="answer" hidden></div></div>' +
+            '<figure class="frame">' +
+            '<img alt="Кадр из фильма для игрока ' + p.name.replace(/"/g, '') + '" decoding="async">' +
+            '<div class="shutter"><span class="shutter-q">?</span><span class="shutter-sub">' + CONFIG.game.readyWord + '</span></div>' +
+            '<figcaption class="img-error">' + svgUse('i-film') + '<span>Кадр не загрузился</span></figcaption>' +
+            '</figure>' +
+            '<div class="panel-cta">★ Отдать очко</div>';
+        el.querySelector('.panel-name').textContent = p.name;
+        p.el = el;
+        p.img = el.querySelector('img');
+        p.frame = el.querySelector('.frame');
+        p.answer = el.querySelector('.answer');
+        p.mask = el.querySelector('.answer-mask');
+        p.scoreEl = el.querySelector('.panel-score');
+        p.scoreVal = p.scoreEl.querySelector('b');
+
+        p.img.addEventListener('load', () => p.frame.classList.add('loaded'));
+        p.img.addEventListener('error', () => {
+            if (!p.item || p.img.getAttribute('src') !== p.item.url) return;
+            p.item.dead = true;
+            el.classList.add('broken');
+        });
+        el.addEventListener('click', () => {
+            if (state.phase === 'revealed') selectWinner(p.index);
+            else if (state.phase === 'guessing') toastOnce('early', CONFIG.game.hints.earlyClick, 'info');
+        });
+        el.addEventListener('keydown', (e) => {
+            if ((e.code === 'Enter' || e.code === 'Space') && state.phase === 'revealed') {
+                e.preventDefault(); e.stopPropagation(); selectWinner(p.index);
+            }
+        });
+    });
+    applyLayout();
+}
+
+/* ═══════════════════════ 12. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
+
+function startGame() {
+    if (!aliveImages().length) { toast(CONFIG.game.errors.noImages, 'error'); return; }
+    clearTimers();
+    state.totalRounds = state.settings.rounds;
+    state.players = state.rosterNames.map((name, index) => ({ index, name, score: 0, item: null }));
+    state.bag = []; state.lastDrawn = null; state.round = 0; state.roundWinner = null;
+    if (aliveImages().length < state.players.length) toast(CONFIG.game.errors.fewImages, 'warn');
+    buildPanels();
+    showScreen('game');
+    Sound.play('next');
+    startRound(1);
+}
+
+function startRound(r) {
+    clearTimers();
+    if (!aliveImages().length) { toast(CONFIG.game.errors.allDead, 'error'); exitToMenu(); return; }
+    state.round = r; state.roundWinner = null;
+    state.phase = 'countdown';
+    const items = drawImages(state.players.length);
+    const grid = $('players-grid');
+    grid.classList.remove('live');
+    state.players.forEach((p, i) => {
+        p.item = items[i];
+        p.el.classList.remove('winner', 'loser', 'draw', 'broken', 'selectable');
+        p.el.removeAttribute('tabindex'); p.el.removeAttribute('role'); p.el.removeAttribute('aria-label');
+        const old = p.el.querySelector('.stamp'); if (old) old.remove();
+        const fl = p.el.querySelector('.plus-float'); if (fl) fl.remove();
+        p.frame.classList.remove('loaded');
+        p.answer.hidden = true; p.answer.textContent = ''; p.answer.className = 'answer'; p.answer.style.animationDelay = '';
+        p.mask.hidden = false;
+        p.img.setAttribute('src', p.item.url);
+        p.scoreVal.textContent = p.score;
+    });
+    updateUI();
+    runCountdown();
+}
+
+function runCountdown() {
+    const overlay = $('countdown-overlay'), num = $('cd-num'), sub = $('cd-sub');
+    overlay.hidden = false;
+    $('cd-round').textContent = 'Раунд ' + state.round + ' / ' + state.totalRounds;
+    sub.textContent = CONFIG.game.readyWord;
+    num.classList.remove('final');
+    let n = state.settings.countdown;
+    const step = () => {
+        if (state.phase !== 'countdown') return;
+        if (n > 0) {
+            num.textContent = n;
+            num.classList.remove('tick'); void num.offsetWidth; num.classList.add('tick');
+            Sound.play('tick');
+            n--;
+            schedule(step, 1000);
+        } else {
+            num.textContent = CONFIG.game.countdownWord;
+            num.classList.remove('tick'); void num.offsetWidth;
+            num.classList.add('tick', 'final');
+            sub.textContent = CONFIG.game.goWord;
+            Sound.play('go');
+            schedule(() => {
+                if (state.phase !== 'countdown') return;
+                overlay.hidden = true;
+                showImages();
+            }, CONFIG.animation.cdWordMs);
+        }
+    };
+    step();
+}
+
+function showImages() {
+    state.phase = 'guessing';
+    $('players-grid').classList.add('live');
+    const flash = $('flash');
+    flash.hidden = false;
+    flash.style.animation = 'none'; void flash.offsetWidth; flash.style.animation = '';
+    schedule(() => { flash.hidden = true; }, CONFIG.animation.flashMs + 60);
+    if (!REDUCED) {
+        const stage = $('game-stage');
+        stage.classList.add('shake');
+        schedule(() => stage.classList.remove('shake'), 420);
+    }
+    updateUI();
+}
+
+function revealAnswers() {
+    if (state.phase !== 'guessing') return;
+    state.phase = 'revealed';
+    Sound.play('reveal');
+    state.players.forEach((p, i) => {
+        const title = formatTitle(p.item);
+        p.answer.textContent = title;
+        p.answer.classList.toggle('long', title.length > 26 && title.length <= 44);
+        p.answer.classList.toggle('xl', title.length > 44);
+        p.answer.style.animationDelay = (i * CONFIG.animation.revealStaggerMs) + 'ms';
+        p.mask.hidden = true;
+        p.answer.hidden = false;
+    });
+    updateUI();
+}
+
+function selectWinner(index) {
+    if (state.phase !== 'revealed') return;      // защита: нельзя до открытия ответов
+    const p = state.players[index];
+    if (!p) return;
+    state.phase = 'resolved';                    // защита: повторное начисление невозможно
+    state.roundWinner = index;
+    p.score += CONFIG.game.pointsPerWin;
+    p.scoreVal.textContent = p.score;
+    p.scoreEl.classList.remove('pop'); void p.scoreEl.offsetWidth; p.scoreEl.classList.add('pop');
+    state.players.forEach((q) => q.el.classList.add(q === p ? 'winner' : 'loser'));
+    const stamp = document.createElement('div');
+    stamp.className = 'stamp';
+    stamp.innerHTML = '<span class="stamp-big">Победа!</span><span class="stamp-sub">+' +
+        CONFIG.game.pointsPerWin + ' ' + plural(CONFIG.game.pointsPerWin, CONFIG.game.words.point) + '</span>';
+    p.el.appendChild(stamp);
+    const fl = document.createElement('span');
+    fl.className = 'plus-float'; fl.textContent = '+' + CONFIG.game.pointsPerWin;
+    p.el.appendChild(fl);
+    schedule(() => fl.remove(), 1300);
+    const r = p.el.getBoundingClientRect();
+    FX.burst(r.left + r.width / 2, r.top + r.height / 2, CONFIG.animation.confettiWin, 380);
+    Sound.play('win');
+    updateUI();
+}
+
+function noWinner() {
+    if (state.phase !== 'revealed' || !CONFIG.game.allowNoWinner) return;
+    state.phase = 'resolved';
+    state.roundWinner = null;
+    state.players.forEach((q) => q.el.classList.add('draw'));
+    Sound.play('nope');
+    toast(CONFIG.game.noWinnerLine, 'info');
+    updateUI();
+}
+
+function nextRound() {
+    if (state.phase !== 'resolved') return;      // защита: нельзя перескочить нерешённый раунд
+    if (state.round >= state.totalRounds) { finishGame(); return; }
+    Sound.play('next');
+    startRound(state.round + 1);
+}
+
+function finishGame() {
+    state.phase = 'finished';
+    clearTimers();
+    buildFinal();
+    showScreen('final');
+    Sound.play('victory');
+    const w = window.innerWidth, h = window.innerHeight;
+    schedule(() => FX.burst(w * 0.25, h * 0.3, Math.round(CONFIG.animation.confettiFinal / 3), 520), 150);
+    schedule(() => FX.burst(w * 0.75, h * 0.3, Math.round(CONFIG.animation.confettiFinal / 3), 520), 450);
+    schedule(() => FX.burst(w * 0.5, h * 0.24, Math.round(CONFIG.animation.confettiFinal / 3), 560), 750);
+}
+
+function exitToMenu() {
+    clearTimers();
+    state.phase = 'menu';
+    state.players = []; state.round = 0; state.roundWinner = null;
+    $('countdown-overlay').hidden = true;
+    $('players-grid').innerHTML = '';
+    closeModal();
+    showScreen('start');
+}
+
+/* ═══════════════════════ 13. HUD И ПАНель ДЕЙСТВИЙ ═══════════════════════ */
+
+function updateUI() {
+    const ph = state.phase, G = CONFIG.game;
+    $('btn-reveal').hidden = ph !== 'guessing';
+    $('btn-no-winner').hidden = !(ph === 'revealed' && G.allowNoWinner);
+    $('btn-next').hidden = ph !== 'resolved';
+    $('btn-next-label').textContent = state.round >= state.totalRounds ? 'К итогам' : 'Следующий раунд';
+
+    const hints = {
+        countdown: G.readyWord + ' Кадры появятся после отсчёта.',
+        guessing: 'Кто первым назовёт фильм? Ведущий открывает ответы — «Пробел».',
+        revealed: 'Ответы на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
+        resolved: state.roundWinner != null
+            ? 'Очко получает ' + state.players[state.roundWinner].name + '! Дальше — Enter.'
+            : 'Раунд без победителя. Дальше — Enter.',
+    };
+    $('phase-hint').textContent = hints[ph] || '';
+    $('hud-round-label').textContent = 'Раунд ' + state.round + ' / ' + state.totalRounds;
+
+    const pips = $('round-pips');
+    pips.innerHTML = '';
+    if (state.totalRounds <= 16) {
+        for (let i = 1; i <= state.totalRounds; i++) {
+            const s = document.createElement('span');
+            s.className = 'pip' + (i < state.round || (i === state.round && ph === 'resolved') ? ' done' : i === state.round ? ' current' : '');
+            pips.appendChild(s);
+        }
+    }
+    state.players.forEach((p) => {
+        const sel = ph === 'revealed';
+        p.el.classList.toggle('selectable', sel);
+        if (sel) {
+            p.el.setAttribute('tabindex', '0');
+            p.el.setAttribute('role', 'button');
+            p.el.setAttribute('aria-label', 'Назначить ' + p.name + ' победителем раунда');
+        } else {
+            p.el.removeAttribute('tabindex'); p.el.removeAttribute('role'); p.el.removeAttribute('aria-label');
+        }
+    });
+}
+
+/* ═══════════════════════ 14. НАВИГАЦИЯ ПО ЭКРАНАМ ═══════════════════════ */
+
+const SCREENS = { start: 'screen-start', players: 'screen-players', game: 'screen-game', final: 'screen-final' };
+
+function showScreen(name) {
+    clearToasts();
+    Object.entries(SCREENS).forEach(([k, id]) => {
+        const el = $(id), on = k === name;
+        el.hidden = !on;
+        el.classList.toggle('active', on);
+    });
+    document.body.dataset.screen = name;
+    $('hud-round').hidden = name !== 'game';
+    $('hud-tagline').hidden = name === 'game';
+    $('btn-exit').hidden = name !== 'game';
+    if (name === 'players') newRoster();
+    if (name === 'game') requestAnimationFrame(applyLayout);
+    window.scrollTo(0, 0);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+}
+
+/* ═══════════════════════ 15. ЭКРАН ИГРОКОВ ═══════════════════════ */
+
+function buildCountButtons() {
+    const row = $('count-row');
+    row.innerHTML = '';
+    CONFIG.game.playerOptions.forEach((n) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'count-btn'; b.dataset.count = n;
+        b.innerHTML = '<b>' + n + '</b><span>' + plural(n, CONFIG.game.words.player) + '</span>';
+        b.addEventListener('click', () => {
+            state.playerCount = n;
+            Sound.play('click');
+            newRoster();
+        });
+        row.appendChild(b);
+    });
+}
+
+function newRoster() {
+    state.rosterNames = generateNames(state.playerCount);
+    state.phase = 'players';
+    document.querySelectorAll('.count-btn').forEach((b) => b.classList.toggle('active', +b.dataset.count === state.playerCount));
+    renderRoster();
+}
+
+function renderRoster() {
+    const roster = $('roster');
+    roster.innerHTML = '';
+    state.rosterNames.forEach((name, i) => {
+        const card = document.createElement('div');
+        card.className = 'roster-card';
+        card.style.animationDelay = (i * 70) + 'ms';
+        card.innerHTML =
+            '<span class="roster-key">' + (i + 1) + '</span>' +
+            '<span class="roster-name"></span>' +
+            '<button type="button" class="roster-reroll" aria-label="Другое погоняло">' + svgUse('i-dice') + '</button>';
+        card.querySelector('.roster-name').textContent = name;
+        card.querySelector('.roster-reroll').addEventListener('click', () => {
+            const used = new Set(state.rosterNames.filter((_, k) => k !== i));
+            state.rosterNames[i] = uniqueName(used);
+            const nameEl = card.querySelector('.roster-name');
+            nameEl.textContent = state.rosterNames[i];
+            nameEl.classList.remove('pop'); void nameEl.offsetWidth; nameEl.classList.add('pop');
+            Sound.play('click');
+        });
+        roster.appendChild(card);
+    });
+}
+
+/* ═══════════════════════ 16. ФИНАЛ ═══════════════════════ */
+
+function buildFinal() {
+    const sorted = state.players.slice().sort((a, b) => b.score - a.score);
+    const max = sorted.length ? sorted[0].score : 0;
+    const winners = sorted.filter((p) => p.score === max && max > 0);
+    const G = CONFIG.game;
+
+    $('victory-line').textContent =
+        max === 0 ? G.zeroLine : winners.length > 1 ? G.tieLine : pick(G.victoryLines);
+
+    const podium = $('podium');
+    podium.innerHTML = '';
+    winners.slice(0, 3).forEach((p, i) => {
+        const card = document.createElement('div');
+        card.className = 'podium-card';
+        card.style.animationDelay = (i * 120) + 'ms';
+        card.innerHTML =
+            svgUse('i-trophy') +
+            '<div class="podium-label">Легенда салуна</div>' +
+            '<div class="podium-name"></div>' +
+            '<div class="podium-score">' + p.score + '</div>' +
+            '<div class="podium-stars">' + '★'.repeat(Math.min(p.score, 10)) + '</div>';
+        card.querySelector('.podium-name').textContent = p.name;
+        podium.appendChild(card);
+    });
+
+    const standings = $('standings');
+    standings.innerHTML = '';
+    let rank = 0, prev = null;
+    sorted.forEach((p, i) => {
+        if (p.score !== prev) { rank = i + 1; prev = p.score; }
+        const row = document.createElement('div');
+        row.className = 'standing-row' + (rank === 1 && max > 0 ? ' first' : '');
+        row.style.animationDelay = (i * 80 + 200) + 'ms';
+        const stars = p.score === 0 ? '—' : '★'.repeat(Math.min(p.score, 8)) + (p.score > 8 ? ' ×' + p.score : '');
+        row.innerHTML =
+            '<span class="rank r' + rank + '">' + rank + '</span>' +
+            '<span class="standing-name"></span>' +
+            '<span class="standing-stars">' + stars + '</span>' +
+            '<span class="standing-score">' + p.score + ' ' + plural(p.score, G.words.point) + '</span>';
+        row.querySelector('.standing-name').textContent = p.name;
+        standings.appendChild(row);
+    });
+
+    const awarded = state.players.reduce((s, p) => s + p.score, 0);
+    $('final-stats').textContent =
+        'Раундов сыграно: ' + state.totalRounds + ' · Очков роздано: ' + awarded +
+        ' · Кадров в коллекции: ' + aliveImages().length;
+}
+
+/* ═══════════════════════ 17. МОДАЛЬНОЕ ОКНО ВЫХОДА ═══════════════════════ */
+
+function openModal() {
+    if (document.body.dataset.screen !== 'game') return;
+    $('modal-exit').hidden = false;
+    $('btn-stay').focus();
+}
+function closeModal() { $('modal-exit').hidden = true; }
+function modalOpen() { return !$('modal-exit').hidden; }
+
+/* ═══════════════════════ 18. КЛАВИАТУРА ═══════════════════════ */
+
+const matches = (shortcut, code) => shortcut.codes.includes(code);
+function winnerIndexFromCode(code) {
+    for (const pref of CONFIG.shortcuts.winners.prefixes) {
+        if (code.startsWith(pref)) {
+            const n = parseInt(code.slice(pref.length), 10);
+            if (n >= 1 && n <= 9) return n - 1;
+        }
+    }
+    return null;
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+
+    if (modalOpen()) {
+        if (e.code === 'Escape') { e.preventDefault(); closeModal(); }
+        return;
+    }
+    const S = CONFIG.shortcuts, code = e.code;
+    // Пробел в игре никогда не прокручивает страницу и не «дожимает» кнопку в фокусе
+    if (document.body.dataset.screen === 'game' && code === 'Space') e.preventDefault();
+
+    if (matches(S.mute, code)) { e.preventDefault(); if (!e.repeat) toggleSound(); return; }
+    if (matches(S.exit, code)) {
+        if (document.body.dataset.screen === 'game') { e.preventDefault(); openModal(); }
+        return;
+    }
+    if (state.phase === 'guessing' && matches(S.reveal, code)) {
+        e.preventDefault(); if (!e.repeat) revealAnswers(); return;
+    }
+    if (state.phase === 'revealed') {
+        if (matches(S.noWinner, code)) { e.preventDefault(); if (!e.repeat) noWinner(); return; }
+        const idx = winnerIndexFromCode(code);
+        if (idx != null) {
+            e.preventDefault();
+            if (!e.repeat && idx < state.players.length) selectWinner(idx);
+            return;
+        }
+        if (matches(S.reveal, code)) { e.preventDefault(); toastOnce('revealed', CONFIG.game.hints.alreadyRevealed, 'info'); return; }
+    }
+    if (state.phase === 'resolved' && matches(S.next, code)) {
+        e.preventDefault(); if (!e.repeat) nextRound(); return;
+    }
+    if (state.phase === 'countdown' && matches(S.next, code)) e.preventDefault();
+});
+
+/* ═══════════════════════ 19. СТАРТОВЫЙ ЭКРАН: НАСТРОЙКИ ═══════════════════════ */
+
+function refreshStartUI() {
+    const alive = aliveImages().length, G = CONFIG.game;
+    const fw = G.words.frame;
+    const badgeImg = $('badge-images');
+    badgeImg.querySelector('span').textContent = alive ? alive + ' ' + plural(alive, fw) : 'Кадры не загружены';
+    badgeImg.classList.toggle('ok', alive > 0);
+    $('badge-rounds').querySelector('span').textContent = state.settings.rounds + ' ' + plural(state.settings.rounds, G.words.round);
+    const opts = G.playerOptions;
+    $('badge-players').querySelector('span').textContent =
+        Math.min(...opts) + '–' + Math.max(...opts) + ' ' + plural(Math.max(...opts), G.words.player);
+
+    $('val-rounds').textContent = state.settings.rounds;
+    $('val-countdown').textContent = state.settings.countdown + ' с';
+    document.querySelectorAll('[data-step]').forEach((b) => {
+        const [key, dir] = b.dataset.step.split(':');
+        const v = state.settings[key];
+        const min = key === 'rounds' ? G.roundsMin : G.countdownMin;
+        const max = key === 'rounds' ? G.roundsMax : G.countdownMax;
+        b.disabled = (+dir < 0 && v <= min) || (+dir > 0 && v >= max);
+    });
+
+    const start = $('btn-start');
+    start.disabled = !alive;
+    $('start-hint').textContent = alive
+        ? 'Раундов: ' + state.settings.rounds + ' · Отсчёт: ' + state.settings.countdown + ' с · Стрелков: до ' + Math.max(...opts)
+        : 'Сначала выберите папку с кадрами';
+}
+
+function bindSettings() {
+    document.querySelectorAll('[data-step]').forEach((b) => {
+        b.addEventListener('click', () => {
+            const [key, dir] = b.dataset.step.split(':');
+            const G = CONFIG.game;
+            const min = key === 'rounds' ? G.roundsMin : G.countdownMin;
+            const max = key === 'rounds' ? G.roundsMax : G.countdownMax;
+            state.settings[key] = clamp(state.settings[key] + (+dir), min, max);
+            Sound.play('click');
+            refreshStartUI();
+        });
+    });
+    $('toggle-prettify').addEventListener('change', (e) => {
+        state.settings.prettify = e.target.checked;
+        Sound.play('click');
+    });
+}
+
+/* ═══════════════════════ 20. ИНИЦИАЛИЗАЦИЯ ═══════════════════════ */
+
+function init() {
+    applyTheme();
+    const G = CONFIG.game;
+
+    // Тексты из конфигурации
+    document.title = G.title + ' — киновечер в стиле вестерн';
+    $('brand-name').textContent = G.title;
+    const sp = G.title.indexOf(' ');
+    $('title-red').textContent = sp > 0 ? G.title.slice(0, sp) : G.title;
+    $('title-cream').textContent = sp > 0 ? G.title.slice(sp + 1) : '';
+    $('brand-latin').textContent = G.brandLatin;
+    $('game-subtitle').textContent = G.subtitle;
+    $('mast-ornament').textContent = G.ornament;
+    $('hud-tagline').textContent = G.subtitle;
+    $('note-security').textContent = G.securityNote;
+    $('note-filename').textContent = G.filenameNote;
+    const rules = $('rules-list');
+    G.rules.forEach((r) => { const li = document.createElement('li'); li.textContent = r; rules.appendChild(li); });
+
+    const S = CONFIG.shortcuts;
+    const legend = S.reveal.label + ' — ответы · ' + S.winners.label + ' — победитель · ' +
+        S.noWinner.label + ' — без победителя · ' + S.next.label + ' — дальше · ' +
+        S.mute.label + ' — звук · ' + S.exit.label + ' — выход';
+    $('shortcut-legend').textContent = legend;
+    $('foot-shortcuts').textContent = 'Клавиши ведущего: ' + legend;
+
+    // Выбор файлов
+    const inputFolder = $('input-folder'), inputFiles = $('input-files');
+    const accept = CONFIG.files.extensions.map((e) => '.' + e).join(',');
+    inputFiles.setAttribute('accept', accept);
+    if (supportsDir) {
+        inputFolder.setAttribute('webkitdirectory', '');
+        inputFolder.setAttribute('directory', '');
+        inputFolder.setAttribute('multiple', '');
+    } else {
+        $('btn-folder-label').textContent = 'Выбрать файлы с кадрами';
+        $('btn-files').hidden = true;
+    }
+    $('btn-folder').addEventListener('click', () => { Sound.ensure(); (supportsDir ? inputFolder : inputFiles).click(); });
+    $('btn-files').addEventListener('click', () => { Sound.ensure(); inputFiles.click(); });
+    inputFolder.addEventListener('change', () => { handleFiles(inputFolder.files); inputFolder.value = ''; });
+    inputFiles.addEventListener('change', () => { handleFiles(inputFiles.files); inputFiles.value = ''; });
+
+    // Кнопки потока игры
+    $('btn-start').addEventListener('click', () => { Sound.play('click'); showScreen('players'); });
+    $('btn-back-menu').addEventListener('click', () => { Sound.play('click'); state.phase = 'menu'; showScreen('start'); });
+    $('btn-reroll-all').addEventListener('click', () => { Sound.play('click'); newRoster(); });
+    $('btn-go').addEventListener('click', startGame);
+    $('btn-reveal').addEventListener('click', revealAnswers);
+    $('btn-no-winner').addEventListener('click', noWinner);
+    $('btn-next').addEventListener('click', nextRound);
+    $('btn-again').addEventListener('click', () => { clearTimers(); Sound.play('click'); showScreen('players'); });
+    $('btn-home').addEventListener('click', () => { clearTimers(); Sound.play('click'); state.phase = 'menu'; showScreen('start'); });
+    $('btn-sound').addEventListener('click', toggleSound);
+    $('btn-exit').addEventListener('click', openModal);
+    $('btn-stay').addEventListener('click', closeModal);
+    $('btn-quit').addEventListener('click', () => { Sound.play('click'); exitToMenu(); });
+    $('modal-exit').addEventListener('click', (e) => { if (e.target === $('modal-exit')) closeModal(); });
+
+    buildCountButtons();
+    bindSettings();
+    $('toggle-prettify').checked = state.settings.prettify;
+    updateSoundButton();
+    refreshStartUI();
+    FX.init();
+
+    // Пересчёт раскладки при изменении окна (без пересоздания карточек)
+    let resizeRaf = 0;
+    window.addEventListener('resize', () => {
+        cancelAnimationFrame(resizeRaf);
+        resizeRaf = requestAnimationFrame(() => { FX.resize(); applyLayout(); });
+    });
+}
+
+init();
