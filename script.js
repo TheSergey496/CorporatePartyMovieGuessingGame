@@ -64,6 +64,10 @@ const CONFIG = {
             earlyClick: 'Сначала откройте ответы — клавиша Пробел.',
             alreadyRevealed: 'Ответы уже открыты — выберите победителя кликом или клавишами 1–6.',
             loading: 'Читаем кадры… Старт станет доступен после проверки.',
+            // Режим «несколько победителей» (только текущий раунд)
+            multiSelect: 'Отметьте всех, кто угадал, затем нажмите «Засчитать победителей».',
+            multiCount: 'Отмечено: {n}. Нажмите «Засчитать победителей».',
+            clearSelectionFirst: 'Сначала снимите отметки с игроков или засчитайте победителей.',
         },
     },
 
@@ -223,9 +227,12 @@ const state = {
     lastDrawn: null,
     playerCount: CONFIG.game.defaultPlayers,
     rosterNames: [],
-    players: [],              // {index, name, score, el, img, frame, answer, mask, scoreEl, scoreVal, stamp, item}
+    players: [],              // {index, name, score, el, img, frame, answer, mask, scoreEl, scoreVal, cta, item}
     round: 0, totalRounds: CONFIG.game.rounds,
     roundWinner: null,
+    roundWinners: [],         // индексы победителей раунда (1 или несколько)
+    multiWinner: false,       // чекбокс «несколько победителей» — только текущий раунд
+    multiSelected: [],        // временные отметки игроков до подтверждения
     timers: [],
     layoutSig: '',
     selectionToken: 0,
@@ -674,6 +681,7 @@ function buildPanels() {
         p.mask = el.querySelector('.answer-mask');
         p.scoreEl = el.querySelector('.panel-score');
         p.scoreVal = p.scoreEl.querySelector('b');
+        p.cta = el.querySelector('.panel-cta');
 
         p.img.addEventListener('load', () => p.frame.classList.add('loaded'));
         p.img.addEventListener('error', () => {
@@ -704,6 +712,7 @@ function startGame() {
     state.totalRounds = state.settings.rounds;
     state.players = state.rosterNames.map((name, index) => ({ index, name, score: 0, item: null }));
     state.bag = []; state.lastDrawn = null; state.round = 0; state.roundWinner = null;
+    state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
     if (aliveImages().length < state.players.length) toast(CONFIG.game.errors.fewImages, 'warn');
     buildPanels();
     showScreen('game');
@@ -715,14 +724,17 @@ function startRound(r) {
     clearTimers();
     if (!aliveImages().length) { toast(CONFIG.game.errors.allDead, 'error'); exitToMenu(); return; }
     state.round = r; state.roundWinner = null;
+    // Режим «несколько победителей» живёт ровно один раунд.
+    state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
     state.phase = 'countdown';
     const items = drawImages(state.players.length);
     const grid = $('players-grid');
     grid.classList.remove('live');
     state.players.forEach((p, i) => {
         p.item = items[i];
-        p.el.classList.remove('winner', 'loser', 'draw', 'broken', 'selectable');
-        p.el.removeAttribute('tabindex'); p.el.removeAttribute('role'); p.el.removeAttribute('aria-label');
+        p.el.classList.remove('winner', 'loser', 'draw', 'broken', 'selectable', 'selected');
+        p.el.removeAttribute('tabindex'); p.el.removeAttribute('role');
+        p.el.removeAttribute('aria-label'); p.el.removeAttribute('aria-pressed');
         const old = p.el.querySelector('.stamp'); if (old) old.remove();
         const fl = p.el.querySelector('.plus-float'); if (fl) fl.remove();
         p.frame.classList.remove('loaded');
@@ -797,16 +809,13 @@ function revealAnswers() {
     updateUI();
 }
 
-function selectWinner(index) {
-    if (state.phase !== 'revealed') return;      // защита: нельзя до открытия ответов
-    const p = state.players[index];
-    if (!p) return;
-    state.phase = 'resolved';                    // защита: повторное начисление невозможно
-    state.roundWinner = index;
+/* Единственное место начисления очка — используется и одиночным
+   режимом, и подтверждением нескольких победителей. */
+function awardPoint(p) {
     p.score += CONFIG.game.pointsPerWin;
     p.scoreVal.textContent = p.score;
     p.scoreEl.classList.remove('pop'); void p.scoreEl.offsetWidth; p.scoreEl.classList.add('pop');
-    state.players.forEach((q) => q.el.classList.add(q === p ? 'winner' : 'loser'));
+    p.el.classList.add('winner');
     const stamp = document.createElement('div');
     stamp.className = 'stamp';
     stamp.innerHTML = '<span class="stamp-big">Победа!</span><span class="stamp-sub">+' +
@@ -818,14 +827,66 @@ function selectWinner(index) {
     schedule(() => fl.remove(), 1300);
     const r = p.el.getBoundingClientRect();
     FX.burst(r.left + r.width / 2, r.top + r.height / 2, CONFIG.animation.confettiWin, 380);
+}
+
+function selectWinner(index) {
+    if (state.phase !== 'revealed') return;      // защита: нельзя до открытия ответов
+    const p = state.players[index];
+    if (!p) return;
+    if (state.multiWinner) { toggleMultiSelect(index); return; } // режим отметок
+    state.phase = 'resolved';                    // защита: повторное начисление невозможно
+    state.roundWinner = index;
+    state.roundWinners = [index];
+    awardPoint(p);
+    state.players.forEach((q) => { if (q !== p) q.el.classList.add('loser'); });
+    Sound.play('win');
+    updateUI();
+}
+
+/* — Режим «несколько победителей»: только текущий раунд — */
+
+function clearMultiSelection() {
+    state.multiSelected.forEach((i) => { const p = state.players[i]; if (p) p.el.classList.remove('selected'); });
+    state.multiSelected = [];
+}
+
+function setMultiWinner(on) {
+    state.multiWinner = state.phase === 'revealed' ? !!on : false;
+    clearMultiSelection();                       // снятие галочки убирает все отметки
+    Sound.play('click');
+    updateUI();
+}
+
+function toggleMultiSelect(index) {
+    if (state.phase !== 'revealed' || !state.multiWinner) return;
+    const p = state.players[index];
+    if (!p) return;
+    const at = state.multiSelected.indexOf(index);
+    if (at >= 0) state.multiSelected.splice(at, 1); else state.multiSelected.push(index);
+    p.el.classList.toggle('selected', at < 0);
+    Sound.play('click');
+    updateUI();
+}
+
+function confirmMultiWinners() {
+    if (state.phase !== 'revealed' || !state.multiWinner || !state.multiSelected.length) return;
+    const indexes = state.multiSelected.slice().sort((a, b) => a - b);
+    state.phase = 'resolved';                    // защита от повторного начисления
+    state.roundWinner = indexes[0];
+    state.roundWinners = indexes;
+    clearMultiSelection();
+    indexes.forEach((i) => awardPoint(state.players[i]));
+    state.players.forEach((q) => { if (!indexes.includes(q.index)) q.el.classList.add('loser'); });
     Sound.play('win');
     updateUI();
 }
 
 function noWinner() {
     if (state.phase !== 'revealed' || !CONFIG.game.allowNoWinner) return;
+    if (state.multiSelected.length) { toast(CONFIG.game.hints.clearSelectionFirst, 'info'); return; }
     state.phase = 'resolved';
     state.roundWinner = null;
+    state.roundWinners = [];
     state.players.forEach((q) => q.el.classList.add('draw'));
     Sound.play('nope');
     toast(CONFIG.game.noWinnerLine, 'info');
@@ -855,6 +916,7 @@ function exitToMenu() {
     clearTimers();
     state.phase = 'menu';
     state.players = []; state.round = 0; state.roundWinner = null;
+    state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
     $('countdown-overlay').hidden = true;
     $('players-grid').innerHTML = '';
     closeModal();
@@ -865,18 +927,33 @@ function exitToMenu() {
 
 function updateUI() {
     const ph = state.phase, G = CONFIG.game;
+    const multiOn = ph === 'revealed' && state.multiWinner;
+    const picked = state.multiSelected.length;
+
     $('btn-reveal').hidden = ph !== 'guessing';
     $('btn-no-winner').hidden = !(ph === 'revealed' && G.allowNoWinner);
+    $('btn-no-winner').disabled = picked > 0;
+    $('btn-no-winner').title = picked ? G.hints.clearSelectionFirst : '';
     $('btn-next').hidden = ph !== 'resolved';
     $('btn-next-label').textContent = state.round >= state.totalRounds ? 'К итогам' : 'Следующий раунд';
+
+    $('multi-toggle').hidden = ph !== 'revealed';
+    $('chk-multi').checked = state.multiWinner;
+    $('btn-confirm-multi').hidden = !multiOn;
+    $('btn-confirm-multi').disabled = !picked;
+    $('confirm-count').textContent = picked ? '· ' + picked : '';
 
     const hints = {
         countdown: G.readyWord + ' Кадры появятся после отсчёта.',
         guessing: 'Кто первым назовёт фильм? Ведущий открывает ответы — «Пробел».',
-        revealed: 'Ответы на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
-        resolved: state.roundWinner != null
-            ? 'Очко получает ' + state.players[state.roundWinner].name + '! Дальше — Enter.'
-            : 'Раунд без победителя. Дальше — Enter.',
+        revealed: multiOn
+            ? (picked ? G.hints.multiCount.replace('{n}', picked) : G.hints.multiSelect)
+            : 'Ответы на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
+        resolved: state.roundWinners.length > 1
+            ? 'Очки получают: ' + state.roundWinners.map((i) => state.players[i].name).join(', ') + '! Дальше — Enter.'
+            : state.roundWinner != null
+                ? 'Очко получает ' + state.players[state.roundWinner].name + '! Дальше — Enter.'
+                : 'Раунд без победителя. Дальше — Enter.',
     };
     $('phase-hint').textContent = hints[ph] || '';
     $('hud-round-label').textContent = 'Раунд ' + state.round + ' / ' + state.totalRounds;
@@ -894,11 +971,17 @@ function updateUI() {
         const sel = ph === 'revealed';
         p.el.classList.toggle('selectable', sel);
         if (sel) {
+            const isPicked = state.multiSelected.includes(p.index);
             p.el.setAttribute('tabindex', '0');
             p.el.setAttribute('role', 'button');
-            p.el.setAttribute('aria-label', 'Назначить ' + p.name + ' победителем раунда');
+            p.el.setAttribute('aria-label', (multiOn ? 'Отметить ' : 'Назначить ') + p.name + ' победителем раунда');
+            if (multiOn) p.el.setAttribute('aria-pressed', String(isPicked)); else p.el.removeAttribute('aria-pressed');
+            p.cta.textContent = multiOn
+                ? (isPicked ? '✓ Выбран — клик снимает' : '☆ Отметить победителем')
+                : '★ Отдать очко';
         } else {
-            p.el.removeAttribute('tabindex'); p.el.removeAttribute('role'); p.el.removeAttribute('aria-label');
+            p.el.removeAttribute('tabindex'); p.el.removeAttribute('role');
+            p.el.removeAttribute('aria-label'); p.el.removeAttribute('aria-pressed');
         }
     });
 }
@@ -1050,7 +1133,11 @@ function winnerIndexFromCode(code) {
 document.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     const t = e.target;
-    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) {
+        // Чекбоксы не мешают горячим клавишам: Пробел/Enter остаются нативными.
+        const isToggle = t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio');
+        if (!isToggle || e.code === 'Space' || e.code === 'Enter') return;
+    }
 
     if (modalOpen()) {
         if (e.code === 'Escape') { e.preventDefault(); closeModal(); }
@@ -1188,6 +1275,8 @@ function init() {
     $('btn-reveal').addEventListener('click', revealAnswers);
     $('btn-no-winner').addEventListener('click', noWinner);
     $('btn-next').addEventListener('click', nextRound);
+    $('chk-multi').addEventListener('change', (e) => setMultiWinner(e.target.checked));
+    $('btn-confirm-multi').addEventListener('click', confirmMultiWinners);
     $('btn-again').addEventListener('click', () => { clearTimers(); Sound.play('click'); showScreen('players'); });
     $('btn-home').addEventListener('click', () => { clearTimers(); Sound.play('click'); state.phase = 'menu'; showScreen('start'); });
     $('btn-sound').addEventListener('click', toggleSound);

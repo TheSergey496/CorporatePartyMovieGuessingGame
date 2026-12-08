@@ -505,6 +505,28 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     box-shadow: 0 18px 40px rgba(0,0,0,.6), 0 0 26px rgba(240,192,90,.4);
 }
 .panel.selectable:hover .panel-cta, .panel.selectable:focus-visible .panel-cta { transform: none; }
+
+/* Отметка в режиме «несколько победителей» (только текущий раунд) */
+.panel.selected {
+    border-color: var(--cactus);
+    transform: translateY(-3px);
+    box-shadow: 0 16px 36px rgba(0,0,0,.55), 0 0 0 3px rgba(111,155,63,.45), 0 0 30px rgba(111,155,63,.45);
+}
+.panel.selected .panel-cta {
+    transform: none; color: var(--cream);
+    background: linear-gradient(180deg, #8bc34a, var(--cactus));
+    text-shadow: 0 1px 0 rgba(0,0,0,.35);
+}
+.panel.selected::after {
+    content: "✓"; position: absolute; right: 14px; bottom: 46px; z-index: 4;
+    width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px; font-weight: 700; line-height: 1; color: var(--cream);
+    background: radial-gradient(circle at 35% 30%, #8bc34a, var(--cactus));
+    border: 2px solid var(--cream); box-shadow: 0 4px 14px rgba(0,0,0,.55);
+}
+.players-grid[data-density="tiny"] .panel.selected::after { width: 26px; height: 26px; font-size: 15px; right: 8px; bottom: 38px; }
+
 .panel.winner {
     border-color: var(--brass-bright);
     animation: winnerGlow var(--dur-winner) ease-in-out 2;
@@ -603,8 +625,36 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     box-shadow: 0 -1px 0 rgba(240,192,90,.12) inset, 0 -10px 30px rgba(0,0,0,.4);
 }
 .phase-hint { flex: 1 1 260px; font-style: italic; font-size: clamp(13px, 1.5vw, 17px); color: var(--parchment); min-width: 0; }
-.action-buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+.action-buttons { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .shortcut-legend { flex: 0 1 auto; font-size: 11.5px; color: var(--smoke); text-align: right; line-height: 1.7; }
+
+/* Чекбокс «несколько победителей» — только на время открытого раунда */
+.multi-toggle {
+    position: relative; display: inline-flex; align-items: center; gap: 9px;
+    padding: 9px 15px; cursor: pointer; flex: none;
+    border: 1px solid var(--brass-dim); border-radius: 8px;
+    background: rgba(20,11,6,.55); color: var(--parchment);
+    font-size: clamp(12px, 1.3vw, 14px); line-height: 1.2;
+    transition: border-color .16s, color .16s, background .16s;
+}
+.multi-toggle:hover { border-color: var(--brass-bright); color: var(--cream); }
+.multi-input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; pointer-events: none; }
+.multi-box {
+    flex: none; width: 22px; height: 22px; border-radius: 5px;
+    display: flex; align-items: center; justify-content: center;
+    border: 2px solid var(--brass-dim);
+    background: linear-gradient(180deg, var(--wood-700), var(--wood-900));
+    transition: background .16s, border-color .16s;
+}
+.multi-box svg { width: 14px; height: 14px; color: var(--ink); opacity: 0; transform: scale(.6); transition: opacity .16s, transform .16s; }
+.multi-input:checked + .multi-box {
+    border-color: var(--brass-bright);
+    background: radial-gradient(circle at 35% 30%, var(--brass-bright), var(--brass));
+}
+.multi-input:checked + .multi-box svg { opacity: 1; transform: none; }
+.multi-input:focus-visible + .multi-box { outline: 3px solid var(--brass-bright); outline-offset: 2px; }
+.multi-toggle:has(.multi-input:checked) { border-color: var(--brass); color: var(--cream); background: rgba(201,151,59,.14); }
+.confirm-count { font-family: var(--font-mono); font-size: .8em; opacity: .75; }
 
 /* ── Финал ── */
 .final-wrap { max-width: 1100px; margin: 0 auto; padding: clamp(18px, 3.4vh, 44px) var(--pad) 56px; text-align: center; }
@@ -697,6 +747,7 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     .phase-hint { flex-basis: 100%; order: 2; font-size: 12.5px; }
     .action-buttons { flex: 1; }
     .action-buttons .btn { flex: 1; padding: 12px 10px; }
+    .multi-toggle { flex: 1 1 100%; justify-content: center; }
     .btn kbd { display: none; }
     .card-assets, .card-rules, .card-settings { transform: none; }
     .roster-actions .btn.huge { width: 100%; }
