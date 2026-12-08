@@ -56,10 +56,14 @@ const CONFIG = {
             someFailed: 'Часть кадров не читается и будет пропущена: {n}',
             allDead: 'Все кадры перестали читаться. Игра возвращает вас в меню.',
             fewImages: 'Кадров меньше, чем стрелков, — в раунде возможны повторы.',
+            keepPrevious: 'Новые кадры не читаются — прежняя коллекция сохранена.',
+            emptyKeepPrevious: 'В выбранной папке нет поддерживаемых картинок — прежняя коллекция сохранена.',
+            loadingBusy: 'Кадры ещё читаются — дождитесь окончания загрузки.',
         },
         hints: {
             earlyClick: 'Сначала откройте ответы — клавиша Пробел.',
             alreadyRevealed: 'Ответы уже открыты — выберите победителя кликом или клавишами 1–6.',
+            loading: 'Читаем кадры… Старт станет доступен после проверки.',
         },
     },
 
@@ -102,7 +106,7 @@ const CONFIG = {
             adjPlGen: ['Пыльных','Диких','Ржавых','Кровавых','Сонных','Забытых','Гремучих','Шальных','Медных','Голодных','Кривых','Последних'],
             nounPlGen: ['Дорог','Прерий','Салунов','Кактусов','Каньонов','Дилижансов','Бизонов','Ковбоев','Самоваров','Гробов','Подков','Закатов','Перестрелок','Миражей'],
         },
-        suffixes: ['Младший', 'Старший', 'Третий', 'Четвёртый', 'Пятый', 'Шестой'], // если все комбинации заняты
+        suffixes: ['Младший', 'Старший', 'Третий', 'Четвёртый', 'Пятый', 'Шестой', 'Седьмой', 'Восьмой', 'Девятый'], // если все комбинации заняты
         maxAttempts: 60,          // попыток подобрать уникальное погоняло
     },
 
@@ -214,6 +218,7 @@ const state = {
         prettify: CONFIG.files.prettify,
     },
     images: [],               // {file, base, url, dead}
+    imagesLoading: false,     // идёт чтение новой коллекции — старт заблокирован
     bag: [],                  // «мешок» перемешанных кадров без повторов
     lastDrawn: null,
     playerCount: CONFIG.game.defaultPlayers,
@@ -423,8 +428,12 @@ function uniqueName(used) {
     let name = '', tries = 0;
     do { name = buildName(); tries++; } while (used.has(name) && tries < N.maxAttempts);
     if (used.has(name)) {
-        const base = name; let s = 0;
-        do { name = base + ' ' + N.suffixes[s % N.suffixes.length]; s++; } while (used.has(name));
+        const base = name;
+        // Суффиксы перебираются один раз, без зацикливания по модулю.
+        let s = 0;
+        while (s < N.suffixes.length && used.has(name)) { name = base + ' ' + N.suffixes[s]; s++; }
+        // Все суффиксы заняты (или список пуст) — числовой суффикс гарантированно свободен.
+        if (used.has(name)) { let n = 2; do { name = base + ' №' + n; n++; } while (used.has(name)); }
     }
     used.add(name);
     return name;
@@ -464,16 +473,30 @@ function loadItem(item) {
     });
 }
 
+/* Транзакционная замена коллекции.
+   Новая коллекция читается отдельно; старая отзываем только после
+   успешного коммита. Если все новые кадры битые — откат и прежняя
+   коллекция остаётся в игре.
+   Фикс #2: на время чтения state.imagesLoading = true — старт заблокирован. */
 async function handleFiles(fileList) {
     const token = ++state.selectionToken;
     const files = Array.from(fileList).filter((f) => f.name && !f.name.startsWith('.') && CONFIG.files.extensions.includes(extOf(f.name)));
     if (!files.length) {
-        setAssetsStatus(CONFIG.game.errors.noImages, 'error');
-        toast(CONFIG.game.errors.noImages, 'error');
+        state.imagesLoading = false;
+        if (aliveImages().length) {
+            setAssetsStatus(CONFIG.game.errors.emptyKeepPrevious, 'warn');
+            toast(CONFIG.game.errors.emptyKeepPrevious, 'warn');
+        } else {
+            setAssetsStatus(CONFIG.game.errors.noImages, 'error');
+            toast(CONFIG.game.errors.noImages, 'error');
+        }
+        refreshStartUI();
         return;
     }
     files.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }));
+    state.imagesLoading = true;
     setAssetsStatus('Читаем кадры… (' + files.length + ')', 'loading');
+    refreshStartUI();
     Sound.play('click');
 
     const items = files.map((f) => ({
@@ -482,27 +505,51 @@ async function handleFiles(fileList) {
         url: URL.createObjectURL(f),
         dead: false,
     }));
-    const results = await Promise.all(items.map(loadItem));
-    if (token !== state.selectionToken) { items.forEach((it) => URL.revokeObjectURL(it.url)); return; }
+    // Любой сбой чтения трактуется как «кадр не прочитан» (false), а не как rejection:
+    // Promise.all не может упасть, и штатный откат ниже освободит URL и снимет флаг.
+    const results = await Promise.all(items.map((it) => loadItem(it).catch(() => false)));
 
-    state.images.forEach((it) => URL.revokeObjectURL(it.url)); // освобождаем прошлую коллекцию
+    // Устаревшая операция: её результаты не коммитим, URL освобождаем.
+    // Флаг загрузки не трогаем — им владеет более новая операция.
+    if (token !== state.selectionToken) {
+        items.forEach((it) => URL.revokeObjectURL(it.url));
+        return;
+    }
+
     items.forEach((it, i) => { it.dead = !results[i]; });
+    const alive = items.filter((it) => !it.dead);
+    const failed = items.length - alive.length;
+
+    if (!alive.length) {
+        // Откат: рабочая коллекция не тронута, временные URL новой — освобождены.
+        items.forEach((it) => URL.revokeObjectURL(it.url));
+        state.imagesLoading = false;
+        if (aliveImages().length) {
+            setAssetsStatus(CONFIG.game.errors.keepPrevious, 'warn');
+            toast(CONFIG.game.errors.keepPrevious, 'warn');
+        } else {
+            setAssetsStatus(CONFIG.game.errors.allFailed, 'error');
+            toast(CONFIG.game.errors.allFailed, 'error');
+        }
+        refreshStartUI();
+        return;
+    }
+
+    // Коммит: хотя бы один новый кадр прочитан. Старые URL отзываем
+    // только теперь, когда на них больше никто не ссылается.
+    const old = state.images;
     state.images = items;
     state.bag = []; state.lastDrawn = null;
+    old.forEach((it) => URL.revokeObjectURL(it.url));
+    state.imagesLoading = false;
 
-    const alive = aliveImages(), failed = items.length - alive.length;
-    if (!alive.length) {
-        setAssetsStatus(CONFIG.game.errors.allFailed, 'error');
-        toast(CONFIG.game.errors.allFailed, 'error');
-    } else {
-        const w = CONFIG.game.words.frame;
-        let msg = 'Загружено: ' + alive.length + ' ' + plural(alive.length, w);
-        if (failed) msg += ' · пропущено: ' + failed;
-        if (alive.length < Math.min(...CONFIG.game.playerOptions)) msg += ' · кадров мало, возможны повторы';
-        setAssetsStatus(msg, failed ? 'warn' : 'ok');
-        toast('Кадры на столе: ' + alive.length + ' ' + plural(alive.length, w), 'success');
-        if (failed) toast(CONFIG.game.errors.someFailed.replace('{n}', failed), 'warn');
-    }
+    const w = CONFIG.game.words.frame;
+    let msg = 'Загружено: ' + alive.length + ' ' + plural(alive.length, w);
+    if (failed) msg += ' · пропущено: ' + failed;
+    if (alive.length < Math.min(...CONFIG.game.playerOptions)) msg += ' · кадров мало, возможны повторы';
+    setAssetsStatus(msg, failed ? 'warn' : 'ok');
+    toast('Кадры на столе: ' + alive.length + ' ' + plural(alive.length, w), 'success');
+    if (failed) toast(CONFIG.game.errors.someFailed.replace('{n}', failed), 'warn');
     renderThumbs();
     refreshStartUI();
 }
@@ -650,6 +697,8 @@ function buildPanels() {
 /* ═══════════════════════ 12. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
 
 function startGame() {
+    // Нельзя стартовать, пока коллекция заменяется.
+    if (state.imagesLoading) { toast(CONFIG.game.errors.loadingBusy, 'warn'); return; }
     if (!aliveImages().length) { toast(CONFIG.game.errors.noImages, 'error'); return; }
     clearTimers();
     state.totalRounds = state.settings.rounds;
@@ -812,7 +861,7 @@ function exitToMenu() {
     showScreen('start');
 }
 
-/* ═══════════════════════ 13. HUD И ПАНель ДЕЙСТВИЙ ═══════════════════════ */
+/* ═══════════════════════ 13. HUD И ПАНЕЛЬ ДЕЙСТВИЙ ═══════════════════════ */
 
 function updateUI() {
     const ph = state.phase, G = CONFIG.game;
@@ -1058,11 +1107,14 @@ function refreshStartUI() {
         b.disabled = (+dir < 0 && v <= min) || (+dir > 0 && v >= max);
     });
 
+    // Cтарт заблокирован и при пустой коллекции, и во время чтения новой.
     const start = $('btn-start');
-    start.disabled = !alive;
-    $('start-hint').textContent = alive
-        ? 'Раундов: ' + state.settings.rounds + ' · Отсчёт: ' + state.settings.countdown + ' с · Стрелков: до ' + Math.max(...opts)
-        : 'Сначала выберите папку с кадрами';
+    start.disabled = !alive || state.imagesLoading;
+    $('start-hint').textContent = state.imagesLoading
+        ? G.hints.loading
+        : alive
+            ? 'Раундов: ' + state.settings.rounds + ' · Отсчёт: ' + state.settings.countdown + ' с · Стрелков: до ' + Math.max(...opts)
+            : 'Сначала выберите папку с кадрами';
 }
 
 function bindSettings() {
