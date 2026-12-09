@@ -1,5 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════════
    ДЖАНГО ОСВОБОЖДЁННЫЙ — киновечер в стиле вестерн.
+   Угадываем ПЕРСОНАЖЕЙ по кадрам из фильмов.
    Vanilla JS, без зависимостей и сети. Все настройки — ниже, в CONFIG.
    ═══════════════════════════════════════════════════════════════════════ */
 'use strict';
@@ -13,7 +14,7 @@ const CONFIG = {
     game: {
         title: 'Джанго освобождённый',        // название игры (шапка, заголовок, вкладка)
         brandLatin: 'Django Unchained',       // декоративная латинская строка под названием
-        subtitle: 'Угадай фильм по кадру — стань легендой салуна!', // подзаголовок на старте
+        subtitle: 'Угадай персонажа по кадру — стань легендой салуна!', // подзаголовок на старте
         ornament: '✦ салун «Кинокольт» представляет ✦',            // строка над названием
         rounds: 8,                            // раундов в партии по умолчанию
         roundsMin: 1, roundsMax: 20,          // границы степпера раундов на старте
@@ -25,8 +26,8 @@ const CONFIG = {
         allowNoWinner: true,                  // кнопка/клавиша «Никто не угадал»
         defaultMode: 'shared',                // режим по умолчанию: 'shared' — общий кадр, 'solo' — личный
         modes: {                              // подписи режимов в меню
-            shared: { label: 'Общий кадр', desc: 'все угадывают один фильм' },
-            solo:   { label: 'Личный кадр', desc: 'каждый получает свой фильм' },
+            shared: { label: 'Общий кадр', desc: 'все угадывают одного героя' },
+            solo:   { label: 'Личный кадр', desc: 'каждый угадывает своего героя' },
         },
         /* Пулевые пробоины: появляются ТОЛЬКО после афиши WANTED */
         holes: {
@@ -41,7 +42,7 @@ const CONFIG = {
         nameMaxLength: 40,                    // ограничение длины имени игрока
         countdownWord: 'КАДРЫ!',              // слово в конце отсчёта
         readyWord: 'Приготовиться…',          // подпись под цифрами отсчёта
-        goWord: 'Называйте фильм!',           // подпись в момент показа кадров
+        goWord: 'Называйте героя!',           // подпись в момент показа кадров
         words: {                              // русские склонения: [1, 2–4, 5+]
             player: ['стрелок', 'стрелка', 'стрелков'],
             round:  ['раунд', 'раунда', 'раундов'],
@@ -49,19 +50,19 @@ const CONFIG = {
             frame:  ['кадр', 'кадра', 'кадров'],
         },
         rules: [                              // список «Правила салуна» на старте
-            'Выберите папку с кадрами — имя файла и есть ответ.',
-            'После отсчёта появляется кадр. Названия скрыты до команды ведущего.',
-            'Кто первым выкрикнул фильм — тот и молодец: ведущий показывает ответ пробелом.',
+            'Выберите папку с кадрами из фильмов — имя файла и есть имя персонажа.',
+            'После отсчёта появляется кадр. Имена героев скрыты до команды ведущего.',
+            'Кто первым назовёт персонажа на экране — тот и молодец: ведущий показывает ответ пробелом.',
             'Ведущий кликает карточку победителя — тому достаётся очко.',
             'Больше всех очков к финалу — тот легенда Дикого Запада.',
         ],
         securityNote: 'Браузер не может сам читать папки на диске — это защита ваших файлов. Нажмите кнопку и укажите папку assets: игра подхватит все подходящие картинки автоматически.',
-        filenameNote: 'Имя файла = ответ: django-unchained.jpg → «django unchained». Дефисы и подчёркивания заменяются пробелами (отключается в настройках).',
+        filenameNote: 'Имя файла = имя персонажа: django.jpg → «django», king-schultz.webp → «king schultz». Дефисы и подчёркивания заменяются пробелами (отключается в настройках).',
         noWinnerLine: 'Раунд ушёл в закат без победителя…',
         victoryLines: [                       // случайная победная реплика в финале
             'Быстрее своей тени! Салун аплодирует стоя.',
-            'За такого героя сам Джанго снял бы шляпу.',
-            'Меткий глаз, твёрдая рука — рождается легенда!',
+            'За такого знатока героев сам Джанго снял бы шляпу.',
+            'Узнаёт персонажей в лицо — гроза всех салунов!',
             'Гробовщик остался без работы: победа чистая!',
         ],
         tieLine: 'Ничья! Несколько стволов делят одну славу — салун гуляет за всех.',
@@ -88,11 +89,11 @@ const CONFIG = {
         },
     },
 
-    /* — Файлы и названия — */
+    /* — Файлы и имена персонажей — */
     files: {
         extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'], // поддерживаемые расширения
-        prettify: true,          // заменять «-» и «_» пробелами в ответах
-        capitalize: false,       // делать первую букву ответа заглавной
+        prettify: true,          // заменять «-» и «_» пробелами в именах персонажей
+        capitalize: false,       // делать первую букву имени заглавной
         thumbLimit: 8,           // сколько миниатюр показывать на старте
         loadTimeoutMs: 15000,    // таймаут чтения одного файла
     },
@@ -241,7 +242,7 @@ const state = {
         prettify: CONFIG.files.prettify,
         mode: CONFIG.game.defaultMode,        // 'shared' | 'solo'
     },
-    images: [],               // {file, base, url, dead}
+    images: [],               // {file, base, url, dead} — base = имя персонажа из имени файла
     imagesLoading: false,     // идёт чтение новой коллекции — старт заблокирован
     bag: [],                  // «мешок» перемешанных кадров без повторов
     lastDrawn: null,
@@ -479,6 +480,7 @@ function generateNames(count) {
 const supportsDir = 'webkitdirectory' in document.createElement('input');
 
 function extOf(name) { const i = name.lastIndexOf('.'); return i < 0 ? '' : name.slice(i + 1).toLowerCase(); }
+/* Имя персонажа берётся из имени файла. */
 function formatTitle(item) {
     let t = item.base;
     if (state.settings.prettify) t = t.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -818,6 +820,7 @@ function svgUse(id) {
     return '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
 }
 
+/* Афиша WANTED: имя персонажа печатается только здесь и только по команде ведущего. */
 function wantedTemplate() {
     return '<div class="wanted" hidden>' +
         '<span class="wanted-top">РАЗЫСКИВАЕТСЯ</span>' +
@@ -878,7 +881,7 @@ function buildSoloPanels(grid) {
         p.img = el.querySelector('img');
         p.frame = el.querySelector('.frame');
         p.wanted = el.querySelector('.wanted');
-        p.answer = p.wanted.querySelector('.wanted-title'); // название появляется только здесь
+        p.answer = p.wanted.querySelector('.wanted-title'); // имя персонажа появляется только здесь
         p.scoreEl = el.querySelector('.panel-score');
         p.scoreVal = p.scoreEl.querySelector('b');
         p.cta = el.querySelector('.panel-cta');
@@ -894,7 +897,7 @@ function buildSoloPanels(grid) {
     applyLayout();
 }
 
-/* Режим «Общий кадр»: один кадр в центре, стрелки — в колонке сбоку. */
+/* Режим «Общий кадр»: один герой в центре, стрелки — в колонке сбоку. */
 function buildSharedStage(grid) {
     const wrap = document.createElement('div');
     wrap.className = 'shared-layout';
@@ -976,7 +979,7 @@ function renderRoster() {
         card.innerHTML =
             '<span class="roster-key">' + (i + 1) + '</span>' +
             '<textarea class="roster-name-input" rows="1" maxlength="' + CONFIG.game.nameMaxLength +
-            '" spellcheck="false" aria-label="Имя игрока ' + (i + 1) + '"></textarea>' +
+            '" spellcheck="false" aria-label="Погоняло игрока ' + (i + 1) + '"></textarea>' +
             '<button type="button" class="roster-reroll" aria-label="Другое погоняло">' + svgUse('i-dice') + '</button>';
         const inp = card.querySelector('.roster-name-input');
         inp.value = name;
@@ -1303,10 +1306,10 @@ function updateUI() {
 
     const hints = {
         countdown: G.readyWord + ' Кадры появятся после отсчёта.',
-        guessing: 'Кто первым назовёт фильм? Ведущий показывает ответ — «Пробел».',
+        guessing: 'Кто первым назовёт героя на экране? Ведущий показывает ответ — «Пробел».',
         revealed: multiOn
             ? (picked ? G.hints.multiCount.replace('{n}', picked) : G.hints.multiSelect)
-            : 'Ответ на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
+            : 'Имя героя на афише! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
         resolved: state.roundWinners.length > 1
             ? 'Очки получают: ' + state.roundWinners.map((i) => state.players[i].name).join(', ') + '! Дальше — Enter.'
             : state.roundWinner != null
@@ -1573,7 +1576,7 @@ function init() {
     const G = CONFIG.game;
 
     // Тексты из конфигурации
-    document.title = G.title + ' — киновечер в стиле вестерн';
+    document.title = G.title + ' — угадай героя вестерна';
     $('brand-name').textContent = G.title;
     const sp = G.title.indexOf(' ');
     $('title-red').textContent = sp > 0 ? G.title.slice(0, sp) : G.title;
