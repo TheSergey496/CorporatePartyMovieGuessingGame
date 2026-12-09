@@ -952,9 +952,15 @@ function fitRosterInput(inp) {
     inp.style.height = 'auto';
     inp.style.height = Math.max(inp.scrollHeight + 2, 26) + 'px';
 }
+
+/* Пересчёт всех полей одним проходом: сначала сброс высот, потом один
+   замер и одна запись. Вызывается, когда в DOM уже весь состав и сетка
+   раздала карточкам финальную ширину. */
 function refitRosterInputs() {
-    if (document.body.dataset.screen !== 'players') return;
-    rosterInputs.forEach((inp) => fitRosterInput(inp));
+    if (document.body.dataset.screen !== 'players' || !rosterInputs.length) return;
+    rosterInputs.forEach((inp) => { inp.style.height = 'auto'; });
+    const heights = rosterInputs.map((inp) => Math.max(inp.scrollHeight + 2, 26));
+    rosterInputs.forEach((inp, i) => { inp.style.height = heights[i] + 'px'; });
 }
 
 /* Заполняет состав без потерь: существующие правки не трогаем,
@@ -1001,8 +1007,11 @@ function renderRoster() {
             Sound.play('click');
         });
         roster.appendChild(card);
-        fitRosterInput(inp); // измеряем уже вставленный в DOM элемент
     });
+    // Мерить высоту внутри цикла нельзя: пока карточек мало, auto-fit
+    // растягивает их на всю ширину, и длинное имя кажется однострочным.
+    refitRosterInputs();
+    requestAnimationFrame(refitRosterInputs);
 }
 
 /* Обрезка пробелов, запрет пустых имён, разумная разборка с дублями. */
