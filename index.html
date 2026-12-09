@@ -99,6 +99,13 @@
 
                 <article class="card card-settings">
                     <h2 class="card-title"><svg aria-hidden="true"><use href="#i-dice"/></svg> Настройки стола</h2>
+                    <div class="setting setting-mode">
+                        <span class="setting-label">Режим игры</span>
+                        <div class="mode-switch" role="group" aria-label="Режим игры">
+                            <button class="mode-btn" type="button" data-mode="shared"><b></b><span></span></button>
+                            <button class="mode-btn" type="button" data-mode="solo"><b></b><span></span></button>
+                        </div>
+                    </div>
                     <div class="setting">
                         <span class="setting-label">Раундов в игре</span>
                         <div class="stepper">
@@ -178,7 +185,7 @@
                     <span class="multi-text">Несколько победителей в этом раунде</span>
                 </label>
                 <button id="btn-reveal" class="btn btn-blood big" type="button" hidden>
-                    <svg aria-hidden="true"><use href="#i-film"/></svg> Открыть ответы <kbd>Пробел</kbd>
+                    <svg aria-hidden="true"><use href="#i-film"/></svg> Показать ответ <kbd>Пробел</kbd>
                 </button>
                 <button id="btn-no-winner" class="btn btn-ghost" type="button" hidden>
                     <svg aria-hidden="true"><use href="#i-ban"/></svg> Никто не угадал <kbd>0</kbd>

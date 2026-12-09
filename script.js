@@ -23,6 +23,13 @@ const CONFIG = {
         defaultPlayers: 4,                    // предвыбранный вариант
         pointsPerWin: 1,                      // очков за победу в раунде
         allowNoWinner: true,                  // кнопка/клавиша «Никто не угадал»
+        defaultMode: 'shared',                // режим по умолчанию: 'shared' — общий кадр, 'solo' — личный
+        modes: {                              // подписи режимов в меню
+            shared: { label: 'Общий кадр', desc: 'все угадывают один фильм' },
+            solo:   { label: 'Личный кадр', desc: 'каждый получает свой фильм' },
+        },
+        holesMin: 4, holesMax: 7,             // сколько пулевых отверстий на кадре
+        nameMaxLength: 40,                    // ограничение длины имени игрока
         countdownWord: 'КАДРЫ!',              // слово в конце отсчёта
         readyWord: 'Приготовиться…',          // подпись под цифрами отсчёта
         goWord: 'Называйте фильм!',           // подпись в момент показа кадров
@@ -34,8 +41,8 @@ const CONFIG = {
         },
         rules: [                              // список «Правила салуна» на старте
             'Выберите папку с кадрами — имя файла и есть ответ.',
-            'После отсчёта каждый стрелок получает свой кадр. Названия скрыты.',
-            'Кто первым выкрикнул фильм — тот и молодец: ведущий открывает ответы пробелом.',
+            'После отсчёта появляется кадр. Названия скрыты до команды ведущего.',
+            'Кто первым выкрикнул фильм — тот и молодец: ведущий показывает ответ пробелом.',
             'Ведущий кликает карточку победителя — тому достаётся очко.',
             'Больше всех очков к финалу — тот легенда Дикого Запада.',
         ],
@@ -59,10 +66,11 @@ const CONFIG = {
             keepPrevious: 'Новые кадры не читаются — прежняя коллекция сохранена.',
             emptyKeepPrevious: 'В выбранной папке нет поддерживаемых картинок — прежняя коллекция сохранена.',
             loadingBusy: 'Кадры ещё читаются — дождитесь окончания загрузки.',
+            dupeName: 'Имена совпадают — добавлен номер, чтобы различать игроков.',
         },
         hints: {
-            earlyClick: 'Сначала откройте ответы — клавиша Пробел.',
-            alreadyRevealed: 'Ответы уже открыты — выберите победителя кликом или клавишами 1–6.',
+            earlyClick: 'Сначала покажите ответ — клавиша Пробел.',
+            alreadyRevealed: 'Ответ уже показан — выберите победителя кликом или клавишами 1–6.',
             loading: 'Читаем кадры… Старт станет доступен после проверки.',
             // Режим «несколько победителей» (только текущий раунд)
             multiSelect: 'Отметьте всех, кто угадал, затем нажмите «Засчитать победителей».',
@@ -220,19 +228,22 @@ const state = {
         rounds: CONFIG.game.rounds,
         countdown: CONFIG.game.countdown,
         prettify: CONFIG.files.prettify,
+        mode: CONFIG.game.defaultMode,        // 'shared' | 'solo'
     },
     images: [],               // {file, base, url, dead}
     imagesLoading: false,     // идёт чтение новой коллекции — старт заблокирован
     bag: [],                  // «мешок» перемешанных кадров без повторов
     lastDrawn: null,
     playerCount: CONFIG.game.defaultPlayers,
-    rosterNames: [],
-    players: [],              // {index, name, score, el, img, frame, answer, mask, scoreEl, scoreVal, cta, item}
+    rosterNames: [],          // имена игроков: переживают смену настроек и экрана
+    players: [],              // {index, name, score, el, [img, frame, wanted, answer, scoreEl, scoreVal, cta], item}
     round: 0, totalRounds: CONFIG.game.rounds,
     roundWinner: null,
     roundWinners: [],         // индексы победителей раунда (1 или несколько)
     multiWinner: false,       // чекбокс «несколько победителей» — только текущий раунд
     multiSelected: [],        // временные отметки игроков до подтверждения
+    sharedItem: null,         // общий кадр раунда (режим 'shared')
+    sharedEls: null,          // DOM-элементы общей сцены (режим 'shared')
     timers: [],
     layoutSig: '',
     selectionToken: 0,
@@ -481,13 +492,14 @@ function loadItem(item) {
 }
 
 /* Транзакционная замена коллекции.
-   Новая коллекция читается отдельно; старая отзываем только после
+   Новая коллекция читается отдельно; старая отзывается только после
    успешного коммита. Если все новые кадры битые — откат и прежняя
    коллекция остаётся в игре.
-   Фикс #2: на время чтения state.imagesLoading = true — старт заблокирован. */
+   На время чтения state.imagesLoading = true — старт заблокирован. */
 async function handleFiles(fileList) {
     const token = ++state.selectionToken;
     const files = Array.from(fileList).filter((f) => f.name && !f.name.startsWith('.') && CONFIG.files.extensions.includes(extOf(f.name)));
+
     if (!files.length) {
         state.imagesLoading = false;
         if (aliveImages().length) {
@@ -500,6 +512,7 @@ async function handleFiles(fileList) {
         refreshStartUI();
         return;
     }
+
     files.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }));
     state.imagesLoading = true;
     setAssetsStatus('Читаем кадры… (' + files.length + ')', 'loading');
@@ -628,6 +641,7 @@ function computeRows(n, w, h) {
 function applyLayout() {
     const grid = $('players-grid');
     if (document.body.dataset.screen !== 'game' || !state.players.length) return;
+    if (state.settings.mode === 'shared') return; // у общего кадра собственная раскладка
     const w = grid.clientWidth, h = grid.clientHeight;
     if (w < 10 || h < 10) return;
     const res = computeRows(state.players.length, w, h);
@@ -645,16 +659,66 @@ function applyLayout() {
     });
 }
 
-/* ═══════════════════════ 11. КАРТОЧКИ ИГРОКОВ ═══════════════════════ */
+/* ═══════════════════════ 11. КАРТОЧКИ ИГРОКОВ И СЦЕНА ═══════════════════════ */
 
 function svgUse(id) {
     return '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
+}
+
+/* Пулевые отверстия: генерируются раз в раунд, дальше не двигаются.
+   Центры — внутри 10–90% кадра, распределение по сетке без центра. */
+function renderHoles(frameEl) {
+    const layer = frameEl.querySelector('.holes');
+    if (!layer) return;
+    layer.innerHTML = '';
+    const G = CONFIG.game;
+    const count = G.holesMin + randInt(G.holesMax - G.holesMin + 1);
+    const cells = shuffle([0, 1, 2, 3, 5, 6, 7, 8]).slice(0, Math.min(count, 8));
+    cells.forEach((c) => {
+        const col = c % 3, row = Math.floor(c / 3);
+        const x = ((col + 0.18 + Math.random() * 0.64) / 3) * 100;
+        const y = ((row + 0.18 + Math.random() * 0.64) / 3) * 100;
+        const size = rand(3, 5.2);
+        const hole = document.createElement('span');
+        hole.className = 'hole';
+        hole.style.left = x.toFixed(2) + '%';
+        hole.style.top = y.toFixed(2) + '%';
+        hole.style.width = size.toFixed(2) + '%';
+        hole.style.setProperty('--hole-rot', Math.round(rand(-30, 30)) + 'deg');
+        layer.appendChild(hole);
+    });
+}
+
+function wantedTemplate() {
+    return '<div class="wanted" hidden>' +
+        '<span class="wanted-top">РАЗЫСКИВАЕТСЯ</span>' +
+        '<div class="wanted-title"></div>' +
+        '<span class="wanted-bottom">НАГРАДА — ОЧКО</span>' +
+        '</div>';
+}
+
+function attachPlayerHandlers(el, p) {
+    el.addEventListener('click', () => {
+        if (state.phase === 'revealed') selectWinner(p.index);
+        else if (state.phase === 'guessing') toastOnce('early', CONFIG.game.hints.earlyClick, 'info');
+    });
+    el.addEventListener('keydown', (e) => {
+        if ((e.code === 'Enter' || e.code === 'Space') && state.phase === 'revealed') {
+            e.preventDefault(); e.stopPropagation(); selectWinner(p.index);
+        }
+    });
 }
 
 function buildPanels() {
     const grid = $('players-grid');
     grid.innerHTML = ''; grid.classList.remove('live');
     state.layoutSig = '';
+    if (state.settings.mode === 'shared') buildSharedStage(grid);
+    else buildSoloPanels(grid);
+}
+
+/* Классический режим: у каждого стрелка свой кадр и своя афиша WANTED. */
+function buildSoloPanels(grid) {
     state.players.forEach((p) => {
         const el = document.createElement('article');
         el.className = 'panel';
@@ -665,10 +729,10 @@ function buildPanels() {
             '<h3 class="panel-name"></h3></div>' +
             '<span class="panel-score">' + svgUse('i-star') + '<b>0</b></span>' +
             '</header>' +
-            '<div class="answer-slot"><span class="answer-mask">· · · ? · · ·</span>' +
-            '<div class="answer" hidden></div></div>' +
             '<figure class="frame">' +
-            '<img alt="Кадр из фильма для игрока ' + p.name.replace(/"/g, '') + '" decoding="async">' +
+            '<img alt="Кадр из фильма" decoding="async">' +
+            '<div class="holes" aria-hidden="true"></div>' +
+            wantedTemplate() +
             '<div class="shutter"><span class="shutter-q">?</span><span class="shutter-sub">' + CONFIG.game.readyWord + '</span></div>' +
             '<figcaption class="img-error">' + svgUse('i-film') + '<span>Кадр не загрузился</span></figcaption>' +
             '</figure>' +
@@ -677,8 +741,8 @@ function buildPanels() {
         p.el = el;
         p.img = el.querySelector('img');
         p.frame = el.querySelector('.frame');
-        p.answer = el.querySelector('.answer');
-        p.mask = el.querySelector('.answer-mask');
+        p.wanted = el.querySelector('.wanted');
+        p.answer = p.wanted.querySelector('.wanted-title'); // название появляется только здесь
         p.scoreEl = el.querySelector('.panel-score');
         p.scoreVal = p.scoreEl.querySelector('b');
         p.cta = el.querySelector('.panel-cta');
@@ -689,31 +753,135 @@ function buildPanels() {
             p.item.dead = true;
             el.classList.add('broken');
         });
-        el.addEventListener('click', () => {
-            if (state.phase === 'revealed') selectWinner(p.index);
-            else if (state.phase === 'guessing') toastOnce('early', CONFIG.game.hints.earlyClick, 'info');
-        });
-        el.addEventListener('keydown', (e) => {
-            if ((e.code === 'Enter' || e.code === 'Space') && state.phase === 'revealed') {
-                e.preventDefault(); e.stopPropagation(); selectWinner(p.index);
-            }
-        });
+        attachPlayerHandlers(el, p);
     });
     applyLayout();
 }
 
-/* ═══════════════════════ 12. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
+/* Режим «Общий кадр»: один кадр в центре, стрелки — в колонке сбоку. */
+function buildSharedStage(grid) {
+    const wrap = document.createElement('div');
+    wrap.className = 'shared-layout';
+    wrap.innerHTML =
+        '<figure class="frame shared-frame">' +
+        '<img alt="Кадр из фильма" decoding="async">' +
+        '<div class="holes" aria-hidden="true"></div>' +
+        wantedTemplate() +
+        '<div class="shutter"><span class="shutter-q">?</span><span class="shutter-sub">' + CONFIG.game.readyWord + '</span></div>' +
+        '<figcaption class="img-error">' + svgUse('i-film') + '<span>Кадр не загрузился</span></figcaption>' +
+        '</figure>' +
+        '<div class="shared-players"></div>';
+    grid.appendChild(wrap);
+
+    const frame = wrap.querySelector('.shared-frame');
+    const img = frame.querySelector('img');
+    state.sharedEls = { frame, img, wanted: frame.querySelector('.wanted'), wantedTitle: frame.querySelector('.wanted-title') };
+    img.addEventListener('load', () => frame.classList.add('loaded'));
+    img.addEventListener('error', () => {
+        if (!state.sharedItem || img.getAttribute('src') !== state.sharedItem.url) return;
+        state.sharedItem.dead = true;
+        frame.classList.add('broken');
+    });
+
+    const side = wrap.querySelector('.shared-players');
+    state.players.forEach((p) => {
+        const el = document.createElement('article');
+        el.className = 'panel mini-panel';
+        el.innerHTML =
+            '<span class="panel-key">' + (p.index + 1) + '</span>' +
+            '<div class="panel-name-wrap"><span class="panel-wanted">разыскивается</span>' +
+            '<h3 class="panel-name"></h3></div>' +
+            '<span class="panel-score">' + svgUse('i-star') + '<b>0</b></span>' +
+            '<div class="panel-cta">★ Отдать очко</div>';
+        el.querySelector('.panel-name').textContent = p.name;
+        p.el = el;
+        p.scoreEl = el.querySelector('.panel-score');
+        p.scoreVal = p.scoreEl.querySelector('b');
+        p.cta = el.querySelector('.panel-cta');
+        attachPlayerHandlers(el, p);
+        side.appendChild(el);
+    });
+}
+
+/* ═══════════════════════ 12. ИМЕНА ИГРОКОВ (редактируемые) ═══════════════════════ */
+
+let rosterInputs = [];
+
+/* Заполняет состав без потерь: существующие правки не трогаем,
+   недостающие имена догенерируем. */
+function newRoster() {
+    state.phase = 'players';
+    while (state.rosterNames.length < state.playerCount) {
+        state.rosterNames.push(uniqueName(new Set(state.rosterNames)));
+    }
+    document.querySelectorAll('.count-btn').forEach((b) => b.classList.toggle('active', +b.dataset.count === state.playerCount));
+    renderRoster();
+}
+
+function renderRoster() {
+    const roster = $('roster');
+    roster.innerHTML = '';
+    rosterInputs = [];
+    state.rosterNames.slice(0, state.playerCount).forEach((name, i) => {
+        const card = document.createElement('div');
+        card.className = 'roster-card';
+        card.style.animationDelay = (i * 70) + 'ms';
+        card.innerHTML =
+            '<span class="roster-key">' + (i + 1) + '</span>' +
+            '<input type="text" class="roster-name-input" maxlength="' + CONFIG.game.nameMaxLength +
+            '" autocomplete="off" spellcheck="false" aria-label="Имя игрока ' + (i + 1) + '">' +
+            '<button type="button" class="roster-reroll" aria-label="Другое погоняло">' + svgUse('i-dice') + '</button>';
+        const inp = card.querySelector('.roster-name-input');
+        inp.value = name;
+        inp.addEventListener('change', () => commitRosterName(i));
+        rosterInputs.push(inp);
+        card.querySelector('.roster-reroll').addEventListener('click', () => {
+            const used = new Set(state.rosterNames.slice(0, state.playerCount).filter((_, k) => k !== i));
+            state.rosterNames[i] = uniqueName(used);
+            inp.value = state.rosterNames[i];
+            inp.classList.remove('pop'); void inp.offsetWidth; inp.classList.add('pop');
+            Sound.play('click');
+        });
+        roster.appendChild(card);
+    });
+}
+
+/* Обрезка пробелов, запрет пустых имён, разумная разборка с дублями. */
+function commitRosterName(i) {
+    const inp = rosterInputs[i];
+    if (!inp) return;
+    let v = inp.value.trim();
+    if (!v) {
+        const prev = (state.rosterNames[i] || '').trim();
+        v = prev || uniqueName(new Set(state.rosterNames.slice(0, state.playerCount).filter((_, k) => k !== i)));
+    }
+    const base = v;
+    let k = 2;
+    while (state.rosterNames.slice(0, state.playerCount).some((n, j) => j !== i && n === v)) {
+        v = base + ' №' + k; k++;
+    }
+    if (v !== base) toast(CONFIG.game.errors.dupeName, 'warn');
+    state.rosterNames[i] = v;
+    inp.value = v;
+}
+
+function syncRoster() {
+    for (let i = 0; i < state.playerCount; i++) commitRosterName(i);
+}
+
+/* ═══════════════════════ 13. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
 
 function startGame() {
     // Нельзя стартовать, пока коллекция заменяется.
     if (state.imagesLoading) { toast(CONFIG.game.errors.loadingBusy, 'warn'); return; }
     if (!aliveImages().length) { toast(CONFIG.game.errors.noImages, 'error'); return; }
+    syncRoster(); // финальные (отредактированные) имена — в игру
     clearTimers();
     state.totalRounds = state.settings.rounds;
-    state.players = state.rosterNames.map((name, index) => ({ index, name, score: 0, item: null }));
+    state.players = state.rosterNames.slice(0, state.playerCount).map((name, index) => ({ index, name, score: 0, item: null }));
     state.bag = []; state.lastDrawn = null; state.round = 0; state.roundWinner = null;
     state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
-    if (aliveImages().length < state.players.length) toast(CONFIG.game.errors.fewImages, 'warn');
+    if (state.settings.mode === 'solo' && aliveImages().length < state.players.length) toast(CONFIG.game.errors.fewImages, 'warn');
     buildPanels();
     showScreen('game');
     Sound.play('next');
@@ -727,20 +895,33 @@ function startRound(r) {
     // Режим «несколько победителей» живёт ровно один раунд.
     state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
     state.phase = 'countdown';
-    const items = drawImages(state.players.length);
+    const shared = state.settings.mode === 'shared';
+    const items = drawImages(shared ? 1 : state.players.length);
     const grid = $('players-grid');
     grid.classList.remove('live');
+    if (shared) {
+        state.sharedItem = items[0];
+        const se = state.sharedEls;
+        se.frame.classList.remove('loaded', 'broken');
+        se.wanted.hidden = true;
+        se.wantedTitle.textContent = '';
+        se.img.setAttribute('src', state.sharedItem.url);
+        renderHoles(se.frame);
+    }
     state.players.forEach((p, i) => {
-        p.item = items[i];
+        if (!shared) p.item = items[i];
         p.el.classList.remove('winner', 'loser', 'draw', 'broken', 'selectable', 'selected');
         p.el.removeAttribute('tabindex'); p.el.removeAttribute('role');
         p.el.removeAttribute('aria-label'); p.el.removeAttribute('aria-pressed');
         const old = p.el.querySelector('.stamp'); if (old) old.remove();
         const fl = p.el.querySelector('.plus-float'); if (fl) fl.remove();
-        p.frame.classList.remove('loaded');
-        p.answer.hidden = true; p.answer.textContent = ''; p.answer.className = 'answer'; p.answer.style.animationDelay = '';
-        p.mask.hidden = false;
-        p.img.setAttribute('src', p.item.url);
+        if (!shared) {
+            p.frame.classList.remove('loaded');
+            p.wanted.hidden = true;
+            p.answer.textContent = ''; p.answer.className = 'wanted-title';
+            p.img.setAttribute('src', p.item.url);
+            renderHoles(p.frame);
+        }
         p.scoreVal.textContent = p.score;
     });
     updateUI();
@@ -797,15 +978,23 @@ function revealAnswers() {
     if (state.phase !== 'guessing') return;
     state.phase = 'revealed';
     Sound.play('reveal');
-    state.players.forEach((p, i) => {
-        const title = formatTitle(p.item);
-        p.answer.textContent = title;
-        p.answer.classList.toggle('long', title.length > 26 && title.length <= 44);
-        p.answer.classList.toggle('xl', title.length > 44);
-        p.answer.style.animationDelay = (i * CONFIG.animation.revealStaggerMs) + 'ms';
-        p.mask.hidden = true;
-        p.answer.hidden = false;
-    });
+    const G = CONFIG.game;
+    const tiltFor = () => (rand(1.5, 4) * (Math.random() < 0.5 ? -1 : 1)).toFixed(1) + 'deg';
+    const fillWanted = (wantedEl, titleEl, title, delay) => {
+        titleEl.textContent = title;
+        titleEl.className = 'wanted-title' + (title.length > 26 && title.length <= 44 ? ' long' : title.length > 44 ? ' xl' : '');
+        wantedEl.style.setProperty('--wanted-tilt', tiltFor());
+        wantedEl.style.animationDelay = delay;
+        wantedEl.hidden = false;
+    };
+    if (state.settings.mode === 'shared') {
+        const se = state.sharedEls;
+        fillWanted(se.wanted, se.wantedTitle, formatTitle(state.sharedItem), '');
+    } else {
+        state.players.forEach((p, i) => {
+            fillWanted(p.wanted, p.answer, formatTitle(p.item), (i * G.revealStaggerMs) + 'ms');
+        });
+    }
     updateUI();
 }
 
@@ -917,13 +1106,14 @@ function exitToMenu() {
     state.phase = 'menu';
     state.players = []; state.round = 0; state.roundWinner = null;
     state.roundWinners = []; state.multiWinner = false; state.multiSelected = [];
+    state.sharedItem = null;
     $('countdown-overlay').hidden = true;
     $('players-grid').innerHTML = '';
     closeModal();
     showScreen('start');
 }
 
-/* ═══════════════════════ 13. HUD И ПАНЕЛЬ ДЕЙСТВИЙ ═══════════════════════ */
+/* ═══════════════════════ 14. HUD И ПАНЕЛЬ ДЕЙСТВИЙ ═══════════════════════ */
 
 function updateUI() {
     const ph = state.phase, G = CONFIG.game;
@@ -945,10 +1135,10 @@ function updateUI() {
 
     const hints = {
         countdown: G.readyWord + ' Кадры появятся после отсчёта.',
-        guessing: 'Кто первым назовёт фильм? Ведущий открывает ответы — «Пробел».',
+        guessing: 'Кто первым назовёт фильм? Ведущий показывает ответ — «Пробел».',
         revealed: multiOn
             ? (picked ? G.hints.multiCount.replace('{n}', picked) : G.hints.multiSelect)
-            : 'Ответы на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
+            : 'Ответ на столе! Кликните карточку победителя или нажмите ' + CONFIG.shortcuts.winners.label + '.',
         resolved: state.roundWinners.length > 1
             ? 'Очки получают: ' + state.roundWinners.map((i) => state.players[i].name).join(', ') + '! Дальше — Enter.'
             : state.roundWinner != null
@@ -986,7 +1176,7 @@ function updateUI() {
     });
 }
 
-/* ═══════════════════════ 14. НАВИГАЦИЯ ПО ЭКРАНАМ ═══════════════════════ */
+/* ═══════════════════════ 15. НАВИГАЦИЯ ПО ЭКРАНАМ ═══════════════════════ */
 
 const SCREENS = { start: 'screen-start', players: 'screen-players', game: 'screen-game', final: 'screen-final' };
 
@@ -1007,7 +1197,7 @@ function showScreen(name) {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
 }
 
-/* ═══════════════════════ 15. ЭКРАН ИГРОКОВ ═══════════════════════ */
+/* ═══════════════════════ 16. ЭКРАН ИГРОКОВ ═══════════════════════ */
 
 function buildCountButtons() {
     const row = $('count-row');
@@ -1019,44 +1209,13 @@ function buildCountButtons() {
         b.addEventListener('click', () => {
             state.playerCount = n;
             Sound.play('click');
-            newRoster();
+            newRoster(); // имена не пересоздаём — только дополняем при необходимости
         });
         row.appendChild(b);
     });
 }
 
-function newRoster() {
-    state.rosterNames = generateNames(state.playerCount);
-    state.phase = 'players';
-    document.querySelectorAll('.count-btn').forEach((b) => b.classList.toggle('active', +b.dataset.count === state.playerCount));
-    renderRoster();
-}
-
-function renderRoster() {
-    const roster = $('roster');
-    roster.innerHTML = '';
-    state.rosterNames.forEach((name, i) => {
-        const card = document.createElement('div');
-        card.className = 'roster-card';
-        card.style.animationDelay = (i * 70) + 'ms';
-        card.innerHTML =
-            '<span class="roster-key">' + (i + 1) + '</span>' +
-            '<span class="roster-name"></span>' +
-            '<button type="button" class="roster-reroll" aria-label="Другое погоняло">' + svgUse('i-dice') + '</button>';
-        card.querySelector('.roster-name').textContent = name;
-        card.querySelector('.roster-reroll').addEventListener('click', () => {
-            const used = new Set(state.rosterNames.filter((_, k) => k !== i));
-            state.rosterNames[i] = uniqueName(used);
-            const nameEl = card.querySelector('.roster-name');
-            nameEl.textContent = state.rosterNames[i];
-            nameEl.classList.remove('pop'); void nameEl.offsetWidth; nameEl.classList.add('pop');
-            Sound.play('click');
-        });
-        roster.appendChild(card);
-    });
-}
-
-/* ═══════════════════════ 16. ФИНАЛ ═══════════════════════ */
+/* ═══════════════════════ 17. ФИНАЛ ═══════════════════════ */
 
 function buildFinal() {
     const sorted = state.players.slice().sort((a, b) => b.score - a.score);
@@ -1107,7 +1266,7 @@ function buildFinal() {
         ' · Кадров в коллекции: ' + aliveImages().length;
 }
 
-/* ═══════════════════════ 17. МОДАЛЬНОЕ ОКНО ВЫХОДА ═══════════════════════ */
+/* ═══════════════════════ 18. МОДАЛЬНОЕ ОКНО ВЫХОДА ═══════════════════════ */
 
 function openModal() {
     if (document.body.dataset.screen !== 'game') return;
@@ -1117,7 +1276,7 @@ function openModal() {
 function closeModal() { $('modal-exit').hidden = true; }
 function modalOpen() { return !$('modal-exit').hidden; }
 
-/* ═══════════════════════ 18. КЛАВИАТУРА ═══════════════════════ */
+/* ═══════════════════════ 19. КЛАВИАТУРА ═══════════════════════ */
 
 const matches = (shortcut, code) => shortcut.codes.includes(code);
 function winnerIndexFromCode(code) {
@@ -1135,6 +1294,7 @@ document.addEventListener('keydown', (e) => {
     const t = e.target;
     if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) {
         // Чекбоксы не мешают горячим клавишам: Пробел/Enter остаются нативными.
+        // Текстовые поля (в т.ч. редактор имён) горячие клавиши не получают.
         const isToggle = t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio');
         if (!isToggle || e.code === 'Space' || e.code === 'Enter') return;
     }
@@ -1171,7 +1331,7 @@ document.addEventListener('keydown', (e) => {
     if (state.phase === 'countdown' && matches(S.next, code)) e.preventDefault();
 });
 
-/* ═══════════════════════ 19. СТАРТОВЫЙ ЭКРАН: НАСТРОЙКИ ═══════════════════════ */
+/* ═══════════════════════ 20. СТАРТОВЫЙ ЭКРАН: НАСТРОЙКИ ═══════════════════════ */
 
 function refreshStartUI() {
     const alive = aliveImages().length, G = CONFIG.game;
@@ -1194,14 +1354,21 @@ function refreshStartUI() {
         b.disabled = (+dir < 0 && v <= min) || (+dir > 0 && v >= max);
     });
 
-    // Cтарт заблокирован и при пустой коллекции, и во время чтения новой.
+    // Старт заблокирован и при пустой коллекции, и во время чтения новой.
     const start = $('btn-start');
     start.disabled = !alive || state.imagesLoading;
     $('start-hint').textContent = state.imagesLoading
         ? G.hints.loading
         : alive
-            ? 'Раундов: ' + state.settings.rounds + ' · Отсчёт: ' + state.settings.countdown + ' с · Стрелков: до ' + Math.max(...opts)
+            ? 'Режим: ' + G.modes[state.settings.mode].label + ' · Раундов: ' + state.settings.rounds +
+            ' · Отсчёт: ' + state.settings.countdown + ' с · Стрелков: до ' + Math.max(...opts)
             : 'Сначала выберите папку с кадрами';
+}
+
+function updateModeButtons() {
+    document.querySelectorAll('.mode-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === state.settings.mode);
+    });
 }
 
 function bindSettings() {
@@ -1220,9 +1387,18 @@ function bindSettings() {
         state.settings.prettify = e.target.checked;
         Sound.play('click');
     });
+    document.querySelectorAll('.mode-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+            if (state.settings.mode === b.dataset.mode) return;
+            state.settings.mode = b.dataset.mode;
+            updateModeButtons();
+            Sound.play('click');
+            refreshStartUI();
+        });
+    });
 }
 
-/* ═══════════════════════ 20. ИНИЦИАЛИЗАЦИЯ ═══════════════════════ */
+/* ═══════════════════════ 21. ИНИЦИАЛИЗАЦИЯ ═══════════════════════ */
 
 function init() {
     applyTheme();
@@ -1244,11 +1420,21 @@ function init() {
     G.rules.forEach((r) => { const li = document.createElement('li'); li.textContent = r; rules.appendChild(li); });
 
     const S = CONFIG.shortcuts;
-    const legend = S.reveal.label + ' — ответы · ' + S.winners.label + ' — победитель · ' +
+    const legend = S.reveal.label + ' — ответ · ' + S.winners.label + ' — победитель · ' +
         S.noWinner.label + ' — без победителя · ' + S.next.label + ' — дальше · ' +
         S.mute.label + ' — звук · ' + S.exit.label + ' — выход';
     $('shortcut-legend').textContent = legend;
     $('foot-shortcuts').textContent = 'Клавиши ведущего: ' + legend;
+
+    // Переключатель режимов: подписи из CONFIG, активен режим по умолчанию
+    document.querySelectorAll('.mode-btn').forEach((b) => {
+        const m = G.modes[b.dataset.mode];
+        if (m) {
+            b.querySelector('b').textContent = m.label;
+            b.querySelector('span').textContent = m.desc;
+        }
+    });
+    updateModeButtons();
 
     // Выбор файлов
     const inputFolder = $('input-folder'), inputFiles = $('input-files');
@@ -1270,7 +1456,13 @@ function init() {
     // Кнопки потока игры
     $('btn-start').addEventListener('click', () => { Sound.play('click'); showScreen('players'); });
     $('btn-back-menu').addEventListener('click', () => { Sound.play('click'); state.phase = 'menu'; showScreen('start'); });
-    $('btn-reroll-all').addEventListener('click', () => { Sound.play('click'); newRoster(); });
+    $('btn-reroll-all').addEventListener('click', () => {
+        // Свежий набор только для текущего числа игроков; правки вне состава не трогаем.
+        const used = new Set();
+        for (let i = 0; i < state.playerCount; i++) state.rosterNames[i] = uniqueName(used);
+        renderRoster();
+        Sound.play('click');
+    });
     $('btn-go').addEventListener('click', startGame);
     $('btn-reveal').addEventListener('click', revealAnswers);
     $('btn-no-winner').addEventListener('click', noWinner);
