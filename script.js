@@ -28,7 +28,16 @@ const CONFIG = {
             shared: { label: 'Общий кадр', desc: 'все угадывают один фильм' },
             solo:   { label: 'Личный кадр', desc: 'каждый получает свой фильм' },
         },
-        holesMin: 4, holesMax: 7,             // сколько пулевых отверстий на кадре
+        /* Пулевые пробоины: появляются ТОЛЬКО после афиши WANTED */
+        holes: {
+            min: 4, max: 7,          // отверстий на один кадр
+            startDelayMs: 240,       // пауза после начала показа афиши
+            staggerMs: 110,          // интервал между отверстиями (быстрая очередь)
+            jitterMs: 30,            // случайный разброс интервала
+            impactMs: 160,           // длительность удара одного отверстия
+            sound: true,             // короткие выстрелы синхронно с очередью
+            soundMax: 7,             // максимум выстрелов за залп (один залп на все кадры)
+        },
         nameMaxLength: 40,                    // ограничение длины имени игрока
         countdownWord: 'КАДРЫ!',              // слово в конце отсчёта
         readyWord: 'Приготовиться…',          // подпись под цифрами отсчёта
@@ -146,12 +155,12 @@ const CONFIG = {
     animation: {
         screenMs: 450,        // вход экрана
         dealMs: 420,          // «раздача» карточек игроков
-        revealMs: 650,        // разворот ленты с ответом
+        revealMs: 650,        // разворот афиши WANTED
         winnerMs: 900,        // пульс победителя
         flashMs: 450,         // вспышка при показе кадров
         cdPulseMs: 900,       // пульс цифры отсчёта
         cdWordMs: 550,        // пауза на слове «КАДРЫ!» перед показом
-        revealStaggerMs: 80,  // каскад лент с ответами
+        revealStaggerMs: 80,  // каскад афиш по кадрам
         dustCount: 60,        // пылинок в воздухе
         confettiWin: 70,      // конфетти за победу в раунде
         confettiFinal: 170,   // конфетти в финале
@@ -202,7 +211,8 @@ const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion:
 
 function applyTheme() {
     const c = CONFIG.theme.colors, f = CONFIG.theme.fonts,
-        a = CONFIG.animation, l = CONFIG.layout, s = document.documentElement.style;
+        a = CONFIG.animation, l = CONFIG.layout, h = CONFIG.game.holes,
+        s = document.documentElement.style;
     const map = {
         '--wood-900': c.wood900, '--wood-800': c.wood800, '--wood-700': c.wood700,
         '--wood-600': c.wood600, '--wood-500': c.wood500,
@@ -214,6 +224,7 @@ function applyTheme() {
         '--dur-screen': a.screenMs + 'ms', '--dur-deal': a.dealMs + 'ms',
         '--dur-reveal': a.revealMs + 'ms', '--dur-winner': a.winnerMs + 'ms',
         '--dur-flash': a.flashMs + 'ms', '--dur-cdpulse': a.cdPulseMs + 'ms',
+        '--dur-hole': h.impactMs + 'ms',
         '--hud-h': l.hudHeight + 'px', '--action-h': l.actionHeight + 'px',
         '--gap': l.gap + 'px', '--pad': l.pagePad + 'px', '--radius': l.radius + 'px',
     };
@@ -309,6 +320,7 @@ const Sound = {
             case 'tick':   this.tone({ f: 880, type: 'square', d: 0.06, v: 0.14 }); this.noise({ type: 'highpass', f: 2200, d: 0.04, v: 0.1 }); break;
             case 'go':     this.noise({ f: 900, d: 0.35, v: 0.8 }); this.noise({ type: 'highpass', f: 3000, d: 0.08, v: 0.45 }); this.tone({ f: 130, d: 0.28, v: 0.5, slide: -70 }); break;
             case 'reveal': this.noise({ type: 'highpass', f: 2600, d: 0.12, v: 0.5 }); this.tone({ f: 220, type: 'triangle', d: 0.3, v: 0.3, slide: -90 }); break;
+            case 'shot':   this.noise({ type: 'highpass', f: 1900, d: 0.05, v: 0.2 }); this.noise({ f: 1100, d: 0.11, v: 0.16 }); this.tone({ f: 190, type: 'triangle', d: 0.09, v: 0.12, slide: -120 }); break;
             case 'win':    [660, 880, 1320].forEach((f, i) => this.tone({ f, at: i * 0.09, d: 0.3, v: 0.28 })); this.noise({ type: 'highpass', f: 6000, d: 0.22, v: 0.12, at: 0.1 }); break;
             case 'nope':   this.tone({ f: 190, type: 'triangle', d: 0.25, v: 0.3 }); this.tone({ f: 130, type: 'triangle', at: 0.22, d: 0.4, v: 0.3, slide: -35 }); break;
             case 'next':   this.noise({ f: 600, d: 0.06, v: 0.3 }); this.noise({ f: 500, d: 0.06, v: 0.26, at: 0.12 }); break;
@@ -659,34 +671,151 @@ function applyLayout() {
     });
 }
 
-/* ═══════════════════════ 11. КАРТОЧКИ ИГРОКОВ И СЦЕНА ═══════════════════════ */
+/* ═══════════════════════ 11. ПУЛЕВЫЕ ПРОБОИНЫ (inline SVG) ═══════════════════════
+   Геометрия генерируется один раз за раунд и хранится в DOM.
+   До выстрела слой невидим (opacity: 0), залп запускает revealAnswers(). */
 
-function svgUse(id) {
-    return '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
+let holeUid = 0;
+
+/* Рваный замкнутый контур: прямые сегменты дают «сколотый» край. */
+function holePath(r, n, jitter) {
+    let d = '';
+    for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2 + rand(-0.13, 0.13);
+        const rr = r * (1 - jitter / 2 + Math.random() * jitter);
+        d += (i ? 'L' : 'M') + (Math.cos(a) * rr).toFixed(1) + ' ' + (Math.sin(a) * rr).toFixed(1);
+    }
+    return d + 'Z';
 }
 
-/* Пулевые отверстия: генерируются раз в раунд, дальше не двигаются.
-   Центры — внутри 10–90% кадра, распределение по сетке без центра. */
+/* Одна пробоина: тень-углубление, вырванная бумага, продавленный край,
+   радиальные трещины, светлые щепки-волокна, тёмная полость и блик. */
+function bulletHoleSVG() {
+    const uid = 'bh' + (++holeUid);
+    const n = 9 + randInt(5);                 // 9…13 вершин — контуры не повторяются
+    const shadowD = holePath(35, n, 0.26);
+    const tearD = holePath(31, n, 0.36);
+    const rimD = holePath(23, n, 0.30);
+    const cavD = holePath(15.5, n, 0.42);
+
+    let cracks = '';
+    const cn = 2 + randInt(5);                // 2…6 трещин
+    for (let i = 0; i < cn; i++) {
+        const a = rand(0, Math.PI * 2);
+        const r0 = rand(19, 26), len = rand(7, 20), bend = rand(-6, 6);
+        const x0 = Math.cos(a) * r0, y0 = Math.sin(a) * r0;
+        const x1 = Math.cos(a) * (r0 + len), y1 = Math.sin(a) * (r0 + len);
+        const mx = (x0 + x1) / 2 - Math.sin(a) * bend;
+        const my = (y0 + y1) / 2 + Math.cos(a) * bend;
+        const light = Math.random() < 0.35;
+        cracks += '<path d="M' + x0.toFixed(1) + ' ' + y0.toFixed(1) +
+            'Q' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + x1.toFixed(1) + ' ' + y1.toFixed(1) +
+            '" fill="none" stroke="' + (light ? '#efe0b8' : '#241207') +
+            '" stroke-opacity="' + (light ? 0.4 : 0.72) +
+            '" stroke-width="' + rand(0.8, 2.2).toFixed(1) + '" stroke-linecap="round"/>';
+    }
+
+    let shards = '';
+    const sn = 2 + randInt(3);                // 2…4 щепок-волокон по краю разрыва
+    for (let i = 0; i < sn; i++) {
+        const a = rand(0, Math.PI * 2), r0 = rand(26, 31), w = rand(2.5, 5), hh = rand(4, 9);
+        const cx = Math.cos(a) * r0, cy = Math.sin(a) * r0;
+        const px = -Math.sin(a), py = Math.cos(a), dx = Math.cos(a), dy = Math.sin(a);
+        shards += '<path d="M' + (cx - px * w / 2).toFixed(1) + ' ' + (cy - py * w / 2).toFixed(1) +
+            'L' + (cx + dx * hh).toFixed(1) + ' ' + (cy + dy * hh).toFixed(1) +
+            'L' + (cx + px * w / 2).toFixed(1) + ' ' + (cy + py * w / 2).toFixed(1) +
+            'Z" fill="#efe0b8" fill-opacity="' + rand(0.3, 0.55).toFixed(2) + '"/>';
+    }
+
+    const hlRot = Math.round(rand(-25, 25));
+    return '<svg viewBox="-50 -50 100 100" aria-hidden="true" focusable="false">' +
+        '<defs>' +
+        '<radialGradient id="' + uid + 's">' +
+        '<stop offset="30%" stop-color="#000" stop-opacity=".5"/>' +
+        '<stop offset="100%" stop-color="#000" stop-opacity="0"/>' +
+        '</radialGradient>' +
+        '<linearGradient id="' + uid + 't" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0%" stop-color="#f4e7c6"/>' +
+        '<stop offset="55%" stop-color="#d8c28e"/>' +
+        '<stop offset="100%" stop-color="#a8874f"/>' +
+        '</linearGradient>' +
+        '<radialGradient id="' + uid + 'c" cx="42%" cy="38%" r="62%">' +
+        '<stop offset="0%" stop-color="#000"/>' +
+        '<stop offset="55%" stop-color="#140c05"/>' +
+        '<stop offset="100%" stop-color="#3b2612"/>' +
+        '</radialGradient>' +
+        '</defs>' +
+        '<path d="' + shadowD + '" fill="url(#' + uid + 's)" transform="translate(2.5 3.5)"/>' +
+        '<path d="' + tearD + '" fill="url(#' + uid + 't)"/>' +
+        shards +
+        '<path d="' + rimD + '" fill="#4a3018" fill-opacity=".92"/>' +
+        cracks +
+        '<path d="' + cavD + '" fill="url(#' + uid + 'c)"/>' +
+        '<g transform="rotate(' + hlRot + ')">' +
+        '<path d="M-11 -9A14 14 0 0 1 3 -14" fill="none" stroke="#f6ecd4" stroke-opacity=".34" stroke-width="1.8" stroke-linecap="round"/>' +
+        '<path d="M11 9A14 14 0 0 1 -3 14" fill="none" stroke="#000" stroke-opacity=".45" stroke-width="2.2" stroke-linecap="round"/>' +
+        '</g>' +
+        '</svg>';
+}
+
+/* Раскладка отверстий: сетка 3×3 без центральной ячейки, по одному
+   отверстию на ячейку — без слипания, линий и явного узора. */
 function renderHoles(frameEl) {
     const layer = frameEl.querySelector('.holes');
     if (!layer) return;
     layer.innerHTML = '';
-    const G = CONFIG.game;
-    const count = G.holesMin + randInt(G.holesMax - G.holesMin + 1);
+    layer.classList.remove('firing', 'settled');
+    layer.style.removeProperty('--hole-lead');
+    delete frameEl.dataset.holesFired;
+
+    const H = CONFIG.game.holes;
+    const count = H.min + randInt(H.max - H.min + 1);
     const cells = shuffle([0, 1, 2, 3, 5, 6, 7, 8]).slice(0, Math.min(count, 8));
-    cells.forEach((c) => {
+    let maxDelay = 0;
+    cells.forEach((c, i) => {
         const col = c % 3, row = Math.floor(c / 3);
-        const x = ((col + 0.18 + Math.random() * 0.64) / 3) * 100;
-        const y = ((row + 0.18 + Math.random() * 0.64) / 3) * 100;
-        const size = rand(3, 5.2);
+        const x = ((col + 0.22 + Math.random() * 0.56) / 3) * 100;
+        const y = ((row + 0.22 + Math.random() * 0.56) / 3) * 100;
+        const delay = H.startDelayMs + i * H.staggerMs + Math.round(rand(0, H.jitterMs));
+        maxDelay = Math.max(maxDelay, delay);
         const hole = document.createElement('span');
         hole.className = 'hole';
         hole.style.left = x.toFixed(2) + '%';
         hole.style.top = y.toFixed(2) + '%';
-        hole.style.width = size.toFixed(2) + '%';
-        hole.style.setProperty('--hole-rot', Math.round(rand(-30, 30)) + 'deg');
+        hole.style.setProperty('--hole-size', rand(4.2, 7).toFixed(2) + '%');
+        hole.style.setProperty('--hole-rot', Math.round(rand(0, 360)) + 'deg');
+        hole.style.setProperty('--hole-delay', delay + 'ms');
+        hole.innerHTML = bulletHoleSVG();
         layer.appendChild(hole);
     });
+    frameEl.dataset.holesTotal = String(maxDelay + H.impactMs + 260);
+}
+
+/* Залп по одному кадру. Повторный вызов в том же раунде игнорируется. */
+function fireHoles(frameEl, leadMs) {
+    if (!frameEl || frameEl.dataset.holesFired === '1') return;
+    const layer = frameEl.querySelector('.holes');
+    if (!layer || !layer.children.length) return;
+    const lead = leadMs || 0;
+    frameEl.dataset.holesFired = '1';
+    layer.style.setProperty('--hole-lead', lead + 'ms');
+    layer.classList.add('firing');
+    // После залпа фиксируем отверстия: перенос узла при ресайзе не перезапустит анимацию.
+    schedule(() => layer.classList.add('settled'), +(frameEl.dataset.holesTotal || 1200) + lead);
+}
+
+/* Один негромкий залп на все кадры — по числу отверстий первого кадра. */
+function scheduleVolley(count) {
+    const H = CONFIG.game.holes;
+    if (!H.sound) return;
+    const n = Math.min(count, H.soundMax);
+    for (let i = 0; i < n; i++) schedule(() => Sound.play('shot'), H.startDelayMs + i * H.staggerMs);
+}
+
+/* ═══════════════════════ 12. КАРТОЧКИ ИГРОКОВ И СЦЕНА ═══════════════════════ */
+
+function svgUse(id) {
+    return '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
 }
 
 function wantedTemplate() {
@@ -707,6 +836,13 @@ function attachPlayerHandlers(el, p) {
             e.preventDefault(); e.stopPropagation(); selectWinner(p.index);
         }
     });
+}
+
+/* Длинное погоняло показываем целиком: перенос + подсказка при наведении. */
+function setPanelName(el, name) {
+    const nameEl = el.querySelector('.panel-name');
+    nameEl.textContent = name;
+    nameEl.title = name;
 }
 
 function buildPanels() {
@@ -737,7 +873,7 @@ function buildSoloPanels(grid) {
             '<figcaption class="img-error">' + svgUse('i-film') + '<span>Кадр не загрузился</span></figcaption>' +
             '</figure>' +
             '<div class="panel-cta">★ Отдать очко</div>';
-        el.querySelector('.panel-name').textContent = p.name;
+        setPanelName(el, p.name);
         p.el = el;
         p.img = el.querySelector('img');
         p.frame = el.querySelector('.frame');
@@ -793,7 +929,7 @@ function buildSharedStage(grid) {
             '<h3 class="panel-name"></h3></div>' +
             '<span class="panel-score">' + svgUse('i-star') + '<b>0</b></span>' +
             '<div class="panel-cta">★ Отдать очко</div>';
-        el.querySelector('.panel-name').textContent = p.name;
+        setPanelName(el, p.name);
         p.el = el;
         p.scoreEl = el.querySelector('.panel-score');
         p.scoreVal = p.scoreEl.querySelector('b');
@@ -803,9 +939,20 @@ function buildSharedStage(grid) {
     });
 }
 
-/* ═══════════════════════ 12. ИМЕНА ИГРОКОВ (редактируемые) ═══════════════════════ */
+/* ═══════════════════════ 13. ИМЕНА ИГРОКОВ (редактируемые) ═══════════════════════ */
 
 let rosterInputs = [];
+
+/* Поле имени растёт по высоте: длинное погоняло видно целиком, без обрезки. */
+function fitRosterInput(inp) {
+    if (!inp) return;
+    inp.style.height = 'auto';
+    inp.style.height = Math.max(inp.scrollHeight + 2, 26) + 'px';
+}
+function refitRosterInputs() {
+    if (document.body.dataset.screen !== 'players') return;
+    rosterInputs.forEach((inp) => fitRosterInput(inp));
+}
 
 /* Заполняет состав без потерь: существующие правки не трогаем,
    недостающие имена догенерируем. */
@@ -828,21 +975,30 @@ function renderRoster() {
         card.style.animationDelay = (i * 70) + 'ms';
         card.innerHTML =
             '<span class="roster-key">' + (i + 1) + '</span>' +
-            '<input type="text" class="roster-name-input" maxlength="' + CONFIG.game.nameMaxLength +
-            '" autocomplete="off" spellcheck="false" aria-label="Имя игрока ' + (i + 1) + '">' +
+            '<textarea class="roster-name-input" rows="1" maxlength="' + CONFIG.game.nameMaxLength +
+            '" spellcheck="false" aria-label="Имя игрока ' + (i + 1) + '"></textarea>' +
             '<button type="button" class="roster-reroll" aria-label="Другое погоняло">' + svgUse('i-dice') + '</button>';
         const inp = card.querySelector('.roster-name-input');
         inp.value = name;
+        inp.title = name;
+        inp.addEventListener('input', () => fitRosterInput(inp));
         inp.addEventListener('change', () => commitRosterName(i));
+        inp.addEventListener('keydown', (e) => {
+            // Enter завершает правку, а не переносит строку.
+            if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); inp.blur(); }
+        });
         rosterInputs.push(inp);
         card.querySelector('.roster-reroll').addEventListener('click', () => {
             const used = new Set(state.rosterNames.slice(0, state.playerCount).filter((_, k) => k !== i));
             state.rosterNames[i] = uniqueName(used);
             inp.value = state.rosterNames[i];
+            inp.title = inp.value;
+            fitRosterInput(inp);
             inp.classList.remove('pop'); void inp.offsetWidth; inp.classList.add('pop');
             Sound.play('click');
         });
         roster.appendChild(card);
+        fitRosterInput(inp); // измеряем уже вставленный в DOM элемент
     });
 }
 
@@ -850,7 +1006,7 @@ function renderRoster() {
 function commitRosterName(i) {
     const inp = rosterInputs[i];
     if (!inp) return;
-    let v = inp.value.trim();
+    let v = inp.value.replace(/\s+/g, ' ').trim();
     if (!v) {
         const prev = (state.rosterNames[i] || '').trim();
         v = prev || uniqueName(new Set(state.rosterNames.slice(0, state.playerCount).filter((_, k) => k !== i)));
@@ -863,13 +1019,15 @@ function commitRosterName(i) {
     if (v !== base) toast(CONFIG.game.errors.dupeName, 'warn');
     state.rosterNames[i] = v;
     inp.value = v;
+    inp.title = v;
+    fitRosterInput(inp);
 }
 
 function syncRoster() {
     for (let i = 0; i < state.playerCount; i++) commitRosterName(i);
 }
 
-/* ═══════════════════════ 13. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
+/* ═══════════════════════ 14. МАШИНА СОСТОЯНИЙ ИГРЫ ═══════════════════════ */
 
 function startGame() {
     // Нельзя стартовать, пока коллекция заменяется.
@@ -906,7 +1064,7 @@ function startRound(r) {
         se.wanted.hidden = true;
         se.wantedTitle.textContent = '';
         se.img.setAttribute('src', state.sharedItem.url);
-        renderHoles(se.frame);
+        renderHoles(se.frame); // новый расклад отверстий, залп ещё не запущен
     }
     state.players.forEach((p, i) => {
         if (!shared) p.item = items[i];
@@ -978,7 +1136,7 @@ function revealAnswers() {
     if (state.phase !== 'guessing') return;
     state.phase = 'revealed';
     Sound.play('reveal');
-    const G = CONFIG.game;
+    const stagger = CONFIG.animation.revealStaggerMs; // живёт в CONFIG.animation, не в CONFIG.game
     const tiltFor = () => (rand(1.5, 4) * (Math.random() < 0.5 ? -1 : 1)).toFixed(1) + 'deg';
     const fillWanted = (wantedEl, titleEl, title, delay) => {
         titleEl.textContent = title;
@@ -987,14 +1145,24 @@ function revealAnswers() {
         wantedEl.style.animationDelay = delay;
         wantedEl.hidden = false;
     };
+
+    let frames = [];
     if (state.settings.mode === 'shared') {
         const se = state.sharedEls;
         fillWanted(se.wanted, se.wantedTitle, formatTitle(state.sharedItem), '');
+        frames = [se.frame];
     } else {
         state.players.forEach((p, i) => {
-            fillWanted(p.wanted, p.answer, formatTitle(p.item), (i * G.revealStaggerMs) + 'ms');
+            fillWanted(p.wanted, p.answer, formatTitle(p.item), (i * stagger) + 'ms');
         });
+        frames = state.players.map((p) => p.frame);
     }
+
+    // Афиша пошла первой — следом залп. Все кадры стартуют одновременно,
+    // внутри каждого отверстия идут по очереди; сдвиг lead повторяет каскад афиш.
+    frames.forEach((f, i) => fireHoles(f, state.settings.mode === 'shared' ? 0 : i * stagger));
+    scheduleVolley(frames.length && frames[0] ? frames[0].querySelectorAll('.hole').length : 0);
+
     updateUI();
 }
 
@@ -1113,7 +1281,7 @@ function exitToMenu() {
     showScreen('start');
 }
 
-/* ═══════════════════════ 14. HUD И ПАНЕЛЬ ДЕЙСТВИЙ ═══════════════════════ */
+/* ═══════════════════════ 15. HUD И ПАНЕЛЬ ДЕЙСТВИЙ ═══════════════════════ */
 
 function updateUI() {
     const ph = state.phase, G = CONFIG.game;
@@ -1176,7 +1344,7 @@ function updateUI() {
     });
 }
 
-/* ═══════════════════════ 15. НАВИГАЦИЯ ПО ЭКРАНАМ ═══════════════════════ */
+/* ═══════════════════════ 16. НАВИГАЦИЯ ПО ЭКРАНАМ ═══════════════════════ */
 
 const SCREENS = { start: 'screen-start', players: 'screen-players', game: 'screen-game', final: 'screen-final' };
 
@@ -1197,7 +1365,7 @@ function showScreen(name) {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
 }
 
-/* ═══════════════════════ 16. ЭКРАН ИГРОКОВ ═══════════════════════ */
+/* ═══════════════════════ 17. ЭКРАН ИГРОКОВ ═══════════════════════ */
 
 function buildCountButtons() {
     const row = $('count-row');
@@ -1215,7 +1383,7 @@ function buildCountButtons() {
     });
 }
 
-/* ═══════════════════════ 17. ФИНАЛ ═══════════════════════ */
+/* ═══════════════════════ 18. ФИНАЛ ═══════════════════════ */
 
 function buildFinal() {
     const sorted = state.players.slice().sort((a, b) => b.score - a.score);
@@ -1266,7 +1434,7 @@ function buildFinal() {
         ' · Кадров в коллекции: ' + aliveImages().length;
 }
 
-/* ═══════════════════════ 18. МОДАЛЬНОЕ ОКНО ВЫХОДА ═══════════════════════ */
+/* ═══════════════════════ 19. МОДАЛЬНОЕ ОКНО ВЫХОДА ═══════════════════════ */
 
 function openModal() {
     if (document.body.dataset.screen !== 'game') return;
@@ -1276,7 +1444,7 @@ function openModal() {
 function closeModal() { $('modal-exit').hidden = true; }
 function modalOpen() { return !$('modal-exit').hidden; }
 
-/* ═══════════════════════ 19. КЛАВИАТУРА ═══════════════════════ */
+/* ═══════════════════════ 20. КЛАВИАТУРА ═══════════════════════ */
 
 const matches = (shortcut, code) => shortcut.codes.includes(code);
 function winnerIndexFromCode(code) {
@@ -1331,7 +1499,7 @@ document.addEventListener('keydown', (e) => {
     if (state.phase === 'countdown' && matches(S.next, code)) e.preventDefault();
 });
 
-/* ═══════════════════════ 20. СТАРТОВЫЙ ЭКРАН: НАСТРОЙКИ ═══════════════════════ */
+/* ═══════════════════════ 21. СТАРТОВЫЙ ЭКРАН: НАСТРОЙКИ ═══════════════════════ */
 
 function refreshStartUI() {
     const alive = aliveImages().length, G = CONFIG.game;
@@ -1398,7 +1566,7 @@ function bindSettings() {
     });
 }
 
-/* ═══════════════════════ 21. ИНИЦИАЛИЗАЦИЯ ═══════════════════════ */
+/* ═══════════════════════ 22. ИНИЦИАЛИЗАЦИЯ ═══════════════════════ */
 
 function init() {
     applyTheme();
@@ -1488,7 +1656,7 @@ function init() {
     let resizeRaf = 0;
     window.addEventListener('resize', () => {
         cancelAnimationFrame(resizeRaf);
-        resizeRaf = requestAnimationFrame(() => { FX.resize(); applyLayout(); });
+        resizeRaf = requestAnimationFrame(() => { FX.resize(); applyLayout(); refitRosterInputs(); });
     });
 }
 

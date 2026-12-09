@@ -389,12 +389,15 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     background: radial-gradient(circle at 35% 30%, var(--brass-bright), var(--brass-dim));
     color: var(--ink); box-shadow: 0 2px 5px rgba(0,0,0,.35);
 }
-/* Редактируемое имя игрока */
+/* Редактируемое имя: авторастущее поле, длинное погоняло видно целиком */
 .roster-name-input {
-    flex: 1; min-width: 0; font-family: var(--font-body); font-weight: 700;
-    font-size: clamp(14px, 1.5vw, 17px); line-height: 1.3; color: var(--ink);
+    flex: 1; min-width: 0; display: block;
+    font-family: var(--font-body); font-weight: 700;
+    font-size: clamp(13px, 1.4vw, 16px); line-height: 1.3; color: var(--ink);
     background: transparent; border: none; border-bottom: 2px dashed rgba(42,28,16,.35);
-    padding: 2px 2px; transition: border-color .15s, background .15s;
+    padding: 2px 2px 3px; margin: 0; min-height: 26px;
+    resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
+    transition: border-color .15s, background .15s;
 }
 .roster-name-input:hover { border-bottom-color: var(--brass-dim); }
 .roster-name-input:focus { outline: none; border-bottom: 2px solid var(--brass); background: rgba(255,255,255,.28); }
@@ -447,7 +450,8 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
 }
 .panel-name {
     font-size: clamp(12px, 1.9vmin, 20px); font-weight: 700; line-height: 1.2;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .panel-score {
     flex: none; display: inline-flex; align-items: center; gap: 5px;
@@ -472,16 +476,45 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     object-fit: contain; opacity: 0; transition: opacity .35s;
 }
 .frame.loaded img { opacity: 1; }
-/* Пулевые отверстия — декоративный слой, не ловит клики */
+
+/* ── Пулевые пробоины: SVG-слой поверх кадра, клики не перехватывает ──
+   До выстрела слой полностью невидим: ни контуров, ни пятен. */
 .frame .holes { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .hole {
-    position: absolute; aspect-ratio: 1;
+    position: absolute; width: var(--hole-size, 5%); aspect-ratio: 1;
     transform: translate(-50%, -50%) rotate(var(--hole-rot, 0deg));
-    border-radius: 48% 52% 50% 50% / 52% 48% 52% 48%;
-    background: radial-gradient(circle at 38% 34%, rgba(0,0,0,.96) 0 34%, rgba(15,8,3,.92) 46%, rgba(66,44,22,.5) 58%, transparent 70%);
-    box-shadow: 0 0 0 1px rgba(20,11,6,.55), 0 1px 2px rgba(0,0,0,.5), 0 0 0 3px rgba(240,228,200,.06);
+    opacity: 0;
 }
+.hole svg { display: block; width: 100%; height: 100%; }
+/* Залп стартует только после афиши; у каждого отверстия своя задержка */
+.holes.firing .hole {
+    animation: holeImpact var(--dur-hole) cubic-bezier(.2, 1.5, .45, 1)
+    calc(var(--hole-delay, 0ms) + var(--hole-lead, 0ms)) both;
+}
+.holes.firing .hole::after {
+    content: ""; position: absolute; inset: -20%; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(circle, rgba(240,228,200,.55), rgba(240,228,200,0) 62%);
+    opacity: 0;
+    animation: holeDust calc(var(--dur-hole) * 2.4) ease-out
+    calc(var(--hole-delay, 0ms) + var(--hole-lead, 0ms)) both;
+}
+@keyframes holeImpact {
+    0%   { opacity: 0; transform: translate(-50%, -50%) rotate(var(--hole-rot, 0deg)) scale(1.75); }
+    55%  { opacity: 1; transform: translate(-50%, -50%) rotate(var(--hole-rot, 0deg)) scale(.9); }
+    100% { opacity: 1; transform: translate(-50%, -50%) rotate(var(--hole-rot, 0deg)) scale(1); }
+}
+@keyframes holeDust {
+    0%   { opacity: 0; transform: scale(.35); }
+    22%  { opacity: .6; }
+    100% { opacity: 0; transform: scale(1.6); }
+}
+/* Залп отыгран — пробоины зафиксированы, перерисовки их не перезапускают */
+.holes.settled .hole { opacity: 1; animation: none; }
+.holes.settled .hole::after { display: none; }
 .broken .holes { display: none; }
+.players-grid[data-density="compact"] .hole { width: calc(var(--hole-size, 5%) * 1.25); }
+.players-grid[data-density="tiny"] .hole { width: calc(var(--hole-size, 5%) * 1.5); }
+
 /* Афиша WANTED — единственное место, где показывается название фильма */
 .frame .wanted {
     position: absolute; z-index: 3; top: 4.5%; left: 50%;
@@ -634,8 +667,11 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     min-height: 0; overflow-y: auto; padding: 2px;
 }
 .panel.mini-panel { flex: none; flex-direction: row; align-items: center; gap: 10px; padding: 9px 12px; }
+/* Погоняло переносится и видно целиком — без обрезки многоточием */
 .panel.mini-panel .panel-name {
-    display: block; white-space: nowrap; -webkit-line-clamp: unset; text-overflow: ellipsis;
+    display: block; white-space: normal; overflow: visible; text-overflow: clip;
+    -webkit-line-clamp: unset; overflow-wrap: anywhere;
+    font-size: clamp(11px, 1.5vmin, 15px); line-height: 1.25;
 }
 .panel.mini-panel.selected::after {
     top: 50%; bottom: auto; right: 10px; transform: translateY(-50%);
@@ -748,7 +784,7 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
 }
 .podium-card svg { width: 40px; height: 40px; color: var(--brass-dim); }
 .podium-label { font-family: var(--font-display); text-transform: uppercase; letter-spacing: .28em; font-size: 11px; color: var(--blood); margin: 8px 0 4px; }
-.podium-name { font-family: var(--font-display); font-size: clamp(20px, 2.8vw, 32px); line-height: 1.15; color: var(--ink); }
+.podium-name { font-family: var(--font-display); font-size: clamp(20px, 2.8vw, 32px); line-height: 1.15; color: var(--ink); overflow-wrap: anywhere; }
 .podium-score { margin-top: 10px; font-family: var(--font-display); font-size: clamp(30px, 4.4vw, 52px); color: var(--blood); text-shadow: 0 2px 0 rgba(0,0,0,.15); }
 .podium-stars { color: var(--brass-dim); letter-spacing: .2em; font-size: 15px; margin-top: 4px; }
 .standings { max-width: 760px; margin: 0 auto; text-align: left; }
@@ -768,7 +804,7 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
 .rank.r1 { background: radial-gradient(circle at 35% 30%, var(--brass-bright), var(--brass-dim)); color: var(--ink); }
 .rank.r2 { background: radial-gradient(circle at 35% 30%, #d9d9d9, #8b8b8b); color: var(--ink); }
 .rank.r3 { background: radial-gradient(circle at 35% 30%, #d99a5b, #8a5a2b); color: var(--ink); }
-.standing-name { flex: 1; min-width: 0; font-weight: 700; font-size: clamp(14px, 1.7vw, 18px); }
+.standing-name { flex: 1; min-width: 0; font-weight: 700; font-size: clamp(14px, 1.7vw, 18px); overflow-wrap: anywhere; }
 .standing-stars { color: var(--brass); letter-spacing: .12em; font-size: 13px; white-space: nowrap; }
 .standing-score { flex: none; font-family: var(--font-display); font-size: clamp(16px, 2vw, 22px); color: var(--brass-bright); }
 .final-stats { margin: 20px 0 26px; color: var(--smoke); font-style: italic; font-size: 14px; }
@@ -816,8 +852,14 @@ body[data-screen="final"] .tumbleweed { animation: rollAcross 36s linear 5s infi
     .start-foot { justify-content: center; text-align: center; }
     .shared-layout { flex-direction: column; }
     .frame.shared-frame { flex: 1 1 auto; }
-    .shared-players { flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; overflow: visible; }
-    .panel.mini-panel { flex: 1 1 160px; }
+    .shared-players {
+        flex: 0 0 auto; flex-direction: row; flex-wrap: wrap;
+        max-height: 38%; min-height: 0; overflow-y: auto;
+    }
+    .panel.mini-panel { flex: 1 1 160px; padding: 7px 9px; gap: 8px; }
+    .panel.mini-panel .panel-wanted { display: none; }
+    .panel.mini-panel .panel-key { width: 24px; height: 24px; font-size: 13px; }
+    .panel.mini-panel .panel-score { padding: 3px 8px; }
 }
 @media (max-width: 640px) {
     .brand-name { max-width: 34vw; }
